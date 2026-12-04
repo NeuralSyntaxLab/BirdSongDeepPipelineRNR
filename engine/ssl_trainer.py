@@ -2,6 +2,9 @@ __author__ = "Houtan Ghaffari"
 __email__ = "houtan.ghaffari@gmail.com"
 __version__ = "1.0.0"
 
+import math
+import random
+import sys
 from datetime import datetime
 from pathlib import Path
 import pandas as pd
@@ -10,11 +13,12 @@ from typing import Optional, Any
 import argparse
 from tqdm import tqdm
 
-from data.factory import get_dataloaders
+from data.factory import get_dataloaders, get_ssl_val_loader
 from models.builder import get_model
 from engine.optim import get_optimizer, RiseRunDecay, EMA_Scheduler, ema_update
 from models.ssl import ClusterLoss
 from engine import infinite_batch_iterator
+from engine.run_logging import get_logger, Throughput, gpu_mem
 
 
 # *********************
@@ -46,17 +50,41 @@ def mae_train_step(model: torch.nn.Module,
     return loss.item()
 
 
+@torch.no_grad()
+def mae_validate(model: torch.nn.Module, val_loader, data_transforms, device: str, seed: int = 1234) -> float:
+    """Reconstruction loss on held-out files with fixed masking/noise, so values are comparable across steps."""
+    py_state, torch_state = random.getstate(), torch.get_rng_state()
+    cuda_state = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    random.seed(seed)
+    torch.manual_seed(seed)
+    model.eval()
+    total, n = 0.0, 0
+    for x in val_loader:
+        x, y = data_transforms(x.to(device, non_blocking=True))
+        with torch.autocast(device_type=device, dtype=torch.bfloat16):
+            out = model(x)
+        total += (y - out.float()).pow(2.).mean().item() * x.shape[0]
+        n += x.shape[0]
+    model.train()
+    random.setstate(py_state)
+    torch.set_rng_state(torch_state)
+    if cuda_state is not None:
+        torch.cuda.set_rng_state_all(cuda_state)
+    return total / max(n, 1)
+
+
 def run_ssl_mae(args: argparse.Namespace) -> None:
     """
     Sets up and executes the Masked Auto-Encoder Self-Supervised pretraining pipeline.
+    Outputs (train.log, history.csv, checkpoints) go to args.run_dir (see engine/run_logging.py).
     """
-    time_stamp = datetime.now().strftime("%Y_%m_%d_%H_%M_%S")
-    log_dir = Path('logs/SSL')
-    log_dir.mkdir(parents=True, exist_ok=True)
-    history_save_path = log_dir / f'MAE_history_{args.species}_{time_stamp}.csv'
-    state_save_path = f'MAE_state_{args.species}_{time_stamp}.pt'
+    log = get_logger()
+    run_dir = Path(args.run_dir)
+    history_save_path = run_dir / 'history.csv'
+    state_save_path = f'MAE_state_{args.species}_{args.time_stamp}.pt'
 
     train_loader, data_transforms = get_dataloaders(args)
+    val_loader = get_ssl_val_loader(args)
     infinite_loader = infinite_batch_iterator(train_loader)
     model = get_model(args)
     optimizer = get_optimizer(model, args)
@@ -64,12 +92,21 @@ def run_ssl_mae(args: argparse.Namespace) -> None:
                              min_lr=args.min_lr)
 
     save_freq = args.save_interval if args.save_interval else args.optimization_steps
+    val_freq = args.val_frequency if args.val_frequency else args.log_interval
     total_forward_passes = args.optimization_steps * args.grad_accumulation_steps
 
-    print(f'#parameters: {sum([p.numel() for p in model.parameters()]):_}')
+    log.info(f'[MODEL] #parameters: {sum([p.numel() for p in model.parameters()]):_}')
+    log.info(f'[DATA] train files: {len(train_loader.dataset)}, batches/epoch: {len(train_loader)}, '
+             f'val files: {len(val_loader.dataset) if val_loader else 0}')
+    log.info(f'[TRAIN] steps={args.optimization_steps}, batch={args.train_batch_size}, '
+             f'crop={args.sample_dur}s, lr={args.lr}, warmup={args.lr_warmup_steps}')
 
-    pbar = tqdm(total=args.optimization_steps, desc="MAE Pretraining", colour='#87ceeb')
-    history = {'reconstruction_loss': []}
+    pbar = tqdm(total=args.optimization_steps, desc="MAE Pretraining", colour='#87ceeb',
+                disable=not sys.stdout.isatty())
+    throughput = Throughput(args.optimization_steps)
+    history = []
+    window_losses = []
+    best_val = float('inf')
     loss = 0
     for step in range(total_forward_passes):
         x = next(infinite_loader)
@@ -89,18 +126,42 @@ def run_ssl_mae(args: argparse.Namespace) -> None:
 
         if not is_accumulating:
             pbar.update(1)
+            n = (step + 1) // args.grad_accumulation_steps  # pbar.n stays 0 when tqdm is disabled (non-tty)
             loss = loss / args.grad_accumulation_steps
-            history['reconstruction_loss'].append(loss)
-            if pbar.n % save_freq == 0 or pbar.n == args.optimization_steps:
-                current_save_path = log_dir / f'step({pbar.n})_{state_save_path}'
-                torch.save({'state_dict': model.state_dict(), 'history': history, 'args': vars(args)},
-                           current_save_path)
-                print(f"\n[INFO] SSL Model saved at: {current_save_path}")
+            if not math.isfinite(loss):
+                raise RuntimeError(f"Non-finite loss at step {n}: {loss}")
+            window_losses.append(loss)
             pbar.set_description(f"loss={loss:3.6f} | LR: {scheduler.get_last_lr()[0]:.2e}")
             loss = 0
 
+            last_step = n == args.optimization_steps
+            if n % args.log_interval == 0 or last_step:
+                row = {'step': n, 'train_loss': sum(window_losses) / len(window_losses),
+                       'lr': scheduler.get_last_lr()[0], 'val_loss': None}
+                window_losses = []
+                msg = f"[TRAIN] step {n:>6d}/{args.optimization_steps} | loss {row['train_loss']:.6f} | " \
+                      f"lr {row['lr']:.2e}"
+                if val_loader is not None and (n % val_freq == 0 or last_step):
+                    row['val_loss'] = mae_validate(model, val_loader, data_transforms, args.device)
+                    msg += f" | val_loss {row['val_loss']:.6f}"
+                    if row['val_loss'] < best_val:
+                        best_val = row['val_loss']
+                        torch.save({'state_dict': model.state_dict(), 'step': n, 'val_loss': best_val,
+                                    'args': vars(args)}, run_dir / f'best_{state_save_path}')
+                        msg += " (best)"
+                log.info(f"{msg} | {throughput.update(n)}{gpu_mem()}")
+                history.append(row)
+                pd.DataFrame(history).to_csv(history_save_path, index=False)
+
+            if n % save_freq == 0 or last_step:
+                current_save_path = run_dir / f'step({n})_{state_save_path}'
+                torch.save({'state_dict': model.state_dict(), 'history': history, 'args': vars(args)},
+                           current_save_path)
+                log.info(f"[CKPT] SSL Model saved at: {current_save_path}")
+
     pbar.close()
     pd.DataFrame(history).to_csv(history_save_path, index=False)
+    log.info(f"[DONE] history: {history_save_path}")
 
 
 # ***************************

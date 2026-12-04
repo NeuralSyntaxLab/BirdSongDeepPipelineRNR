@@ -1,0 +1,25 @@
+#!/bin/bash
+# Extract encoder embeddings on a GPU node. Submit from the repo root, e.g.:
+#   mkdir -p logs/lsf && ARGS="--run-dir logs/ssl_mae/<run> --birds RO --annotations <ann.json>" \
+#     bsub -env "all" < lsf/embed.lsf
+#BSUB -J "birdsong_embed"
+#BSUB -q long-gpu
+#BSUB -gpu "num=1:j_exclusive=yes"
+#BSUB -n 8
+#BSUB -R "rusage[mem=6000MB] span[hosts=1]"
+#BSUB -W 3:00
+#BSUB -o logs/lsf/%J.out
+#BSUB -e logs/lsf/%J.err
+
+set -eo pipefail
+cd "${LS_SUBCWD:?submit this job from the repo root}"
+: "${ARGS:?set ARGS to the embed.py arguments}"
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate /home/labs/yardenc/karby/.conda/envs/birdsong_ssl
+export PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+unset DISPLAY
+
+echo "$(date +%T) host $(hostname), job ${LSB_JOBID}, args: ${ARGS}"
+nvidia-smi -L || true
+python -u embed.py ${ARGS}
+echo "$(date +%T) finished"

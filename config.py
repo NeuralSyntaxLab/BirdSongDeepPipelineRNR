@@ -3,6 +3,7 @@ __email__ = "houtan.ghaffari@gmail.com"
 __version__ = "1.0.0"
 
 import argparse
+import json
 import yaml
 
 
@@ -16,7 +17,12 @@ def get_task_config() -> argparse.Namespace:
 
     # system
     sys_group = parser.add_argument_group('System & Environment')
-    sys_group.add_argument('-c', '--config', type=str, help='Path to YAML config file.')
+    sys_group.add_argument('-c', '--config', type=str, help='Path to a YAML or JSON (run file) config.')
+    sys_group.add_argument('--run-name', type=str, default=None, help='Name of the run directory under log-dir.')
+    sys_group.add_argument('--log-dir', type=str, default='logs', help='Root directory for run outputs.')
+    sys_group.add_argument('--log-interval', type=int, default=50, help='Log training stats every N steps.')
+    sys_group.add_argument('--manifest-path', type=str, default=None,
+                           help='Reuse an existing SSL manifest CSV instead of building one from the dataset section.')
     sys_group.add_argument('--device', default='cuda', type=str)
     sys_group.add_argument('--train-num-workers', default=8, type=int)
     sys_group.add_argument('--val-num-workers', default=4, type=int)
@@ -29,7 +35,8 @@ def get_task_config() -> argparse.Namespace:
     data_group = parser.add_argument_group('Data & Features')
     data_group.add_argument('--canary-df-path', type=str, help='Path to curated canary CSV')
     data_group.add_argument('--bengalese-finch-df-path', type=str, help='Path to curated bengalese finch CSV')
-    data_group.add_argument('--species', type=str, choices=['canary', 'bengalese_finch', 'mixed'])
+    data_group.add_argument('--custom-df-path', type=str, help='Path to curated custom-format CSV (see prepare_custom_df)')
+    data_group.add_argument('--species', type=str, choices=['canary', 'bengalese_finch', 'custom', 'mixed'])
     data_group.add_argument('--bird', type=str, help='Specific individual bird ID for downstream tasks.')
     data_group.add_argument('--sr', default=32000, type=int)
     data_group.add_argument('--n-fft', default=512, type=int)
@@ -94,20 +101,49 @@ def get_task_config() -> argparse.Namespace:
 
     # we parse config file first, then command line overrides it
     args, _ = parser.parse_known_args()
+    dataset_cfg = None
     if args.config:
         with open(args.config, 'r') as f:
-            yaml_config = yaml.safe_load(f)
-            if yaml_config:
-                safe_config = {k.replace('-', '_'): v for k, v in yaml_config.items()}
-                parser.set_defaults(**safe_config)
+            if args.config.endswith('.json'):
+                file_config, dataset_cfg = _flatten_json_config(json.load(f))
+            else:
+                file_config = yaml.safe_load(f) or {}
+        safe_config = {k.replace('-', '_'): v for k, v in file_config.items()}
+        known = {a.dest for a in parser._actions}
+        unknown = sorted(set(safe_config) - known)
+        if unknown:
+            raise ValueError(f"Unknown keys in config {args.config}: {unknown}")
+        parser.set_defaults(**safe_config)
 
     args = parser.parse_args()
+    args.dataset = dataset_cfg
     return _validate_and_format_args(args)
+
+
+def _flatten_json_config(cfg: dict):
+    """
+    A JSON run file groups options into sections ("system", "model", "training", ...). Sections are
+    flattened into argparse keys; keys starting with '_' are comments. The "dataset" section is kept
+    as a dict and used to build the SSL manifest (see ssl_manifest.py).
+    """
+    flat, dataset_cfg = {}, None
+    for key, val in cfg.items():
+        if key.startswith('_'):
+            continue
+        if key == 'dataset':
+            dataset_cfg = val
+        elif isinstance(val, dict):
+            flat.update({k: v for k, v in val.items() if not k.startswith('_')})
+        else:
+            flat[key] = val
+    return flat, dataset_cfg
 
 
 def _validate_and_format_args(args: argparse.Namespace) -> argparse.Namespace:
     assert args.task in ['ssl_mae', 'ssl_osc', 'supervised', 'semi-supervised'], args.task
-    assert args.species in ['canary', 'bengalese_finch', 'mixed'], args.species
+    if args.task in ['ssl_mae', 'ssl_osc'] and (args.dataset or args.manifest_path):
+        args.species = 'custom'  # the run's own manifest replaces the public datasets
+    assert args.species in ['canary', 'bengalese_finch', 'custom', 'mixed'], args.species
 
     if args.task in ['supervised', 'semi-supervised']:
         if not args.bird:

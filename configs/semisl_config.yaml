@@ -14,7 +14,8 @@ save_interval: null
 task: semi-supervised
 canary_df_path: /home/Datasets/canaries/curated_canary_df.csv
 bengalese_finch_df_path: /home/Datasets/bengalese_finch/curated_bengalese_finch_df.csv
-species: null  # bengalese_finch, canary
+custom_df_path: null  # curated CSV from curate_df.prepare_custom_df
+species: null  # bengalese_finch, canary, custom
 bird: null
 sr: 32000
 n_fft: 512
@@ -75,4 +76,4 @@ confidence_margin: 0.95
 consistency_loss_weight: 1.0
 ema_decay_start: 0.995
 ema_decay_end: 0.99999
-ema_warmup_steps: 10
+ema_warmup_steps: 10

@@ -142,9 +142,11 @@ class DataTransforms(torch.nn.Module):
 
 # Upstream SSL Data Modules
 class SSLDataset(Dataset):
-    def __init__(self, df: pd.DataFrame, sample_dur: Union[int, float] = 3, sr: int = 32000) -> None:
+    def __init__(self, df: pd.DataFrame, sample_dur: Union[int, float] = 3, sr: int = 32000,
+                 random_offset: bool = True) -> None:
         super().__init__()
         self.df = df
+        self.random_offset = random_offset
         self.sr = sr
         self.sample_dur = sample_dur
         self.num_samples = int(sample_dur * sr)
@@ -153,7 +155,10 @@ class SSLDataset(Dataset):
     def __getitem__(self, idx: int) -> torch.Tensor:
         entry = self.df.iloc[idx]
         f, dur = entry[['audio_file', 'audio_duration']]
-        offset = max(0, random.uniform(0, dur - self.sample_dur))
+        if self.random_offset:
+            offset = max(0, random.uniform(0, dur - self.sample_dur))
+        else:  # deterministic center crop (validation)
+            offset = max(0, (dur - self.sample_dur) / 2)
         x, _ = librosa.load(path=f, sr=self.sr, offset=offset, duration=self.sample_dur, mono=True, res_type='soxr_vhq')
         x = torch.from_numpy(x)
         x = nn.functional.pad(x, (0, self.num_samples - x.shape[0]))

@@ -2,6 +2,7 @@ __author__ = "Houtan Ghaffari"
 __email__ = "houtan.ghaffari@gmail.com"
 __version__ = "1.0.0"
 
+import json
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -233,6 +234,90 @@ def prepare_bengalese_finch_df(root_dir="/home/Datasets/bengalese_finch/",
     return df
 
 
+# Custom lab format (behavioral_experiment_syntax_manipulation)
+def prepare_custom_df(annotation_json,
+                      wav_root,
+                      bird,
+                      save_path=None,
+                      train_fraction=0.05,
+                      val_fraction=0.0,
+                      only_human_verified=False):
+    """
+    Builds the curated dataframe from the lab's JSON annotation format:
+
+        {date: [{"file_name": "<name>.wav",
+                 "segments": [[onset_s, offset_s, int_label(, confidence)], ...],
+                 "human_verified": bool (optional)}, ...]}
+
+    Wav files are located by `file_name` anywhere under `wav_root` (searched recursively).
+    Entries sharing a file_name (e.g. separate bouts) are merged into one recording.
+    Integer labels are remapped to 1..K (0 is reserved for background); the mapping is saved as
+    `<save_path stem>_label_map.json` (original label -> training label).
+    """
+    with open(annotation_json) as f:
+        data = json.load(f)
+
+    wav_index = {}
+    for p in Path(wav_root).rglob("*.wav"):
+        if not p.name.startswith("."):
+            wav_index.setdefault(p.name, p.as_posix())
+
+    rows, missing = [], set()
+    for date, entries in data.items():
+        for entry in entries:
+            if only_human_verified and not entry.get('human_verified', False):
+                continue
+            segments = entry.get('segments') or []
+            if not segments:
+                continue
+            path = wav_index.get(entry['file_name'])
+            if path is None:
+                missing.add(entry['file_name'])
+                continue
+            for seg in segments:
+                rows.append({'audio_file': path, 'onset_s': float(seg[0]), 'offset_s': float(seg[1]),
+                             'label': int(seg[2]), 'bird': bird})
+    if missing:
+        print(f"Warning: {len(missing)} annotated files were not found under {wav_root} (e.g. {sorted(missing)[:3]})")
+
+    df = pd.DataFrame(rows)
+    if df.empty:
+        raise ValueError("No annotated segments were found!")
+    df = df.drop_duplicates().sort_values(['audio_file', 'onset_s']).reset_index(drop=True)
+
+    label_map = {orig: i for i, orig in enumerate(sorted(df['label'].unique()), start=1)}
+    df['label'] = df['label'].map(label_map)
+
+    def get_duration_and_sr(path: str):
+        try:
+            info = sf.info(path)
+            return path, info.frames / info.samplerate, info.samplerate
+        except Exception as e:
+            print(f"Warning: {path} is corrupt/unreadable. Error: {e}")
+            return path, None, None
+
+    file_data = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=32) as executor:
+        for path, dur, sr in executor.map(get_duration_and_sr, df['audio_file'].unique()):
+            if dur is not None:
+                file_data[path] = {'audio_duration': dur, 'native_sr': sr}
+
+    meta_df = pd.DataFrame.from_dict(file_data, orient='index').reset_index(names='audio_file')
+    df = df.merge(meta_df, on='audio_file', how='inner')
+
+    df = assign_bird_splits(df, train_fraction, val_fraction)
+
+    df['file_id'] = pd.factorize(df['audio_file'])[0]
+    df['row_id'] = df.index
+    df = df.set_index(['file_id', 'row_id'])
+
+    save_path = Path(save_path) if save_path else Path(wav_root) / "curated_custom_df.csv"
+    df.to_csv(save_path)
+    with open(save_path.with_name(save_path.stem + "_label_map.json"), "w") as f:
+        json.dump({str(k): v for k, v in label_map.items()}, f, indent=2)
+    return df
+
+
 if __name__ == "__main__":
     root_dir = "/home/Datasets/"
 
@@ -249,3 +334,7 @@ if __name__ == "__main__":
 
     print(f"\n[INFO] Curated Canary Dataset Metadata is Saved at:"
           f" {root_dir + 'canary/curated_canary_df.csv'}")
+
+    # Custom lab format, e.g.:
+    # _ = prepare_custom_df("/path/to/BIRD_annotations.json", "/path/to/wavs", bird="LY10RB",
+    #                       train_fraction=0.05, val_fraction=0.1)

@@ -1,0 +1,73 @@
+{
+  "_comment": "MAE SSL on 5 birds; RO and LY10RB are later finetuned/evaluated with their labels. Run: python main.py -c configs/runs/ssl_mae_6birds.json",
+  "run_name": "mae_6birds",
+  "task": "ssl_mae",
+  "dataset": {
+    "data_root": "/home/labs/yardenc/vak/data",
+    "include_glob": "**/chop_data/wav/*.wav",
+    "exclude_patterns": [
+      "/._",
+      "no_song"
+    ],
+    "min_duration_s": 1.0,
+    "val_fraction": 0.02,
+    "seed": 0,
+    "birds": {
+      "LY10RB": {
+        "max_files": 4000
+      },
+      "LR06": {
+        "max_files": 4000
+      },
+      "lbrk219": {
+        "max_files": 4000
+      },
+      "lb4483": {
+        "max_files": 4000
+      },
+      "llb3": {
+        "max_files": 4000
+      }
+    }
+  },
+  "system": {
+    "device": "cuda",
+    "train_num_workers": 16,
+    "val_num_workers": 4,
+    "log_dir": "logs",
+    "log_interval": 100,
+    "save_interval": 2000
+  },
+  "features": {
+    "sr": 32000,
+    "n_fft": 512,
+    "hop_length": 64,
+    "sample_dur": 3.0
+  },
+  "model": {
+    "input_dim": 256,
+    "hidden_dim": 512,
+    "num_layers": 2,
+    "encoder_dropout": 0.25,
+    "head_dropout": 0.5
+  },
+  "training": {
+    "train_batch_size": 64,
+    "val_batch_size": 32,
+    "optimization_steps": 10000,
+    "val_frequency": 500,
+    "lr": 0.0005,
+    "min_lr": 1e-06,
+    "lr_warmup_steps": 1000,
+    "weight_decay": 0.05,
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.95,
+    "grad_clip_norm": 1.0,
+    "grad_accumulation_steps": 1
+  },
+  "augmentations": {
+    "use_random_gain": true,
+    "use_color_noise": true,
+    "color_noise_chance": 0.9
+  }
+}

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Syllable UMAP + labeling (kNN / linear-probe) plots for one bird on a GPU node. Submit from the repo root, e.g.:
+#   mkdir -p logs/lsf && ARGS="--run-dir logs/ssl_mae/<run> --bird LR06 --annotations <ann.json> --n-songs 0" \
+#     bsub -env "all" < lsf/visualize.lsf
+#BSUB -J "birdsong_visualize"
+#BSUB -q long-gpu
+#BSUB -gpu "num=1:j_exclusive=yes"
+#BSUB -n 8
+#BSUB -R "rusage[mem=4000MB] span[hosts=1]"
+#BSUB -W 2:00
+#BSUB -o logs/lsf/%J.out
+#BSUB -e logs/lsf/%J.err
+
+set -eo pipefail
+cd "${LS_SUBCWD:?submit this job from the repo root}"
+: "${ARGS:?set ARGS to the visualize_results.py arguments}"
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate /home/labs/yardenc/karby/.conda/envs/birdsong_ssl
+export PYTHONUNBUFFERED=1 MPLBACKEND=Agg OMP_NUM_THREADS="${LSB_DJOB_NUMPROC:-8}" MKL_NUM_THREADS="${LSB_DJOB_NUMPROC:-8}"
+unset DISPLAY
+
+echo "$(date +%T) host $(hostname), job ${LSB_JOBID}, args: ${ARGS}"
+nvidia-smi -L || true
+python -u visualize_results.py ${ARGS}
+echo "$(date +%T) finished"

@@ -13,6 +13,18 @@ def main() -> None:
     seed_everything()
     args = get_task_config()
 
+    if args.task in ['ssl_mae', 'ssl_osc']:
+        from engine.run_logging import setup_run, save_config, log_environment, get_logger
+        run_dir = setup_run(args)
+        log_environment(args)
+        if args.manifest_path:
+            args.custom_df_path = args.manifest_path
+        elif args.dataset:
+            from ssl_manifest import build_ssl_manifest
+            args.custom_df_path = str(run_dir / 'manifest.csv')
+            build_ssl_manifest(args.dataset, args.custom_df_path, log=get_logger().info)
+        save_config(args)
+
     # Route to the correct training pipeline based on the task
     if args.task == 'ssl_mae':
         from engine.ssl_trainer import run_ssl_mae

@@ -31,23 +31,45 @@ def _prepare_split_df(df_split: pd.DataFrame) -> pd.DataFrame:
     return df_split.set_index(['file_id', 'row_id'])
 
 
+def get_ssl_val_loader(args: argparse.Namespace):
+    """Loader over the manifest's 'val' files (deterministic crops), or None if there are none."""
+    path = getattr(args, 'custom_df_path', None)
+    if args.species != 'custom' or not path:
+        return None
+    df = pd.read_csv(path, index_col=[0, 1])
+    if 'split' not in df.columns or not (df['split'] == 'val').any():
+        return None
+    df = df[df['split'] == 'val'][['audio_file', 'audio_duration']].drop_duplicates().reset_index(drop=True)
+    df['audio_file'] = df['audio_file'].astype(np.bytes_)
+    val_set = SSLDataset(df, sample_dur=args.sample_dur, sr=args.sr, random_offset=False)
+    return DataLoader(val_set, batch_size=args.val_batch_size or args.train_batch_size, shuffle=False,
+                      num_workers=args.val_num_workers or 0, collate_fn=val_set.collate_fn)
+
+
 def get_dataloaders(args: argparse.Namespace):
     """Routes dataset initialization based on args.task."""
 
     if args.task in ['ssl_osc', 'ssl_mae']:  # SSL Tasks
         dfs = []
         species_list = ['canary', 'bengalese_finch'] if args.species == 'mixed' else [args.species]
+        custom_path = getattr(args, 'custom_df_path', None)
+        if args.species == 'mixed' and custom_path:
+            species_list.append('custom')
 
         for sp in species_list:
             if sp == 'canary':
                 df = pd.read_csv(args.canary_df_path, index_col=[0, 1])
             elif sp == 'bengalese_finch':
                 df = pd.read_csv(args.bengalese_finch_df_path, index_col=[0, 1])
+            elif sp == 'custom':
+                df = pd.read_csv(args.custom_df_path, index_col=[0, 1])
             else:
                 raise ValueError(f"Species {sp} is not recognized for SSL.")
 
             # for SSL tasks, we only need 'audio_file' and 'audio_duration' fields.
             # we remove multi-index/row duplicates to keep only one row per file.
+            if 'split' in df.columns and sp == 'custom':
+                df = df[df['split'] != 'val']  # held-out files are used by get_ssl_val_loader
             df_ssl = df[['audio_file', 'audio_duration']].drop_duplicates().reset_index(drop=True)
             df_ssl['audio_file'] = df_ssl['audio_file'].astype(np.bytes_)
             dfs.append(df_ssl)
@@ -58,7 +80,7 @@ def get_dataloaders(args: argparse.Namespace):
         train_set = SSLDataset(df, sample_dur=args.sample_dur, sr=args.sr)
         train_loader = DataLoader(train_set, batch_size=args.train_batch_size, shuffle=True, drop_last=True,
                                   num_workers=args.train_num_workers, collate_fn=train_set.collate_fn,
-                                  persistent_workers=True)
+                                  persistent_workers=args.train_num_workers > 0)
 
         if args.task == 'ssl_osc':
             data_transforms = OSCDataTransforms(
@@ -78,6 +100,8 @@ def get_dataloaders(args: argparse.Namespace):
         df = pd.read_csv(args.canary_df_path, index_col=[0, 1])
     elif args.species == 'bengalese_finch':
         df = pd.read_csv(args.bengalese_finch_df_path, index_col=[0, 1])
+    elif args.species == 'custom':
+        df = pd.read_csv(args.custom_df_path, index_col=[0, 1])
     else:
         raise ValueError(f'Species {args.species} is not recognized')
 

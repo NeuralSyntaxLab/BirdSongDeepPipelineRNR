@@ -1,0 +1,25 @@
+#!/bin/bash
+# Train from a JSON run file on a GPU node. Submit from the repo root:
+#   mkdir -p logs/lsf && RUN=configs/runs/ssl_mae_tiny_2birds.json bsub -env "all" < lsf/train.lsf
+#BSUB -J "birdsong_train"
+#BSUB -q long-gpu
+#BSUB -gpu "num=1:j_exclusive=yes"
+#BSUB -n 8
+#BSUB -R "rusage[mem=4000MB] span[hosts=1]"
+#BSUB -W 1:00
+#BSUB -o logs/lsf/%J.out
+#BSUB -e logs/lsf/%J.err
+
+set -eo pipefail
+cd "${LS_SUBCWD:?submit this job from the repo root}"
+RUN="${RUN:-configs/runs/ssl_mae_tiny_2birds.json}"
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate /home/labs/yardenc/karby/.conda/envs/birdsong_ssl
+export PYTHONUNBUFFERED=1 MPLBACKEND=Agg
+export OMP_NUM_THREADS="${LSB_DJOB_NUMPROC:-4}" MKL_NUM_THREADS="${LSB_DJOB_NUMPROC:-4}"
+unset DISPLAY
+
+echo "$(date +%T) host $(hostname), job ${LSB_JOBID}, run file ${RUN}"
+nvidia-smi -L || true
+python -u main.py -c "$RUN"
+echo "$(date +%T) finished"

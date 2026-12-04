@@ -1,0 +1,63 @@
+{
+  "_comment": "Smoke test: MAE SSL on 100 songs (50 RO + 50 LY10RB). Run: python main.py -c configs/runs/ssl_mae_tiny_2birds.json",
+  "run_name": "mae_tiny_2birds",
+  "task": "ssl_mae",
+
+  "dataset": {
+    "data_root": "/home/labs/yardenc/vak/data",
+    "include_glob": "**/chop_data/wav/*.wav",
+    "exclude_patterns": ["/._", "no_song"],
+    "min_duration_s": 1.0,
+    "val_fraction": 0.1,
+    "seed": 0,
+    "birds": {
+      "RO":     {"max_files": 50},
+      "LY10RB": {"max_files": 50}
+    }
+  },
+
+  "system": {
+    "device": "cuda",
+    "train_num_workers": 4,
+    "val_num_workers": 2,
+    "log_dir": "logs",
+    "log_interval": 10,
+    "save_interval": 100
+  },
+
+  "features": {
+    "sr": 32000,
+    "n_fft": 512,
+    "hop_length": 64,
+    "sample_dur": 3.0
+  },
+
+  "model": {
+    "input_dim": 256,
+    "hidden_dim": 512,
+    "num_layers": 2,
+    "encoder_dropout": 0.25,
+    "head_dropout": 0.5
+  },
+
+  "training": {
+    "train_batch_size": 16,
+    "val_batch_size": 16,
+    "optimization_steps": 200,
+    "val_frequency": 50,
+    "lr": 5.0e-4,
+    "min_lr": 1.0e-6,
+    "lr_warmup_steps": 20,
+    "weight_decay": 0.05,
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.95,
+    "grad_clip_norm": 1.0,
+    "grad_accumulation_steps": 1
+  },
+
+  "augmentations": {
+    "use_random_gain": true,
+    "use_color_noise": true,
+    "color_noise_chance": 0.9
+  }
+}
