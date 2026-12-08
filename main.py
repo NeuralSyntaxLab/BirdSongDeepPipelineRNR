@@ -13,11 +13,22 @@ def main() -> None:
     seed_everything()
     args = get_task_config()
 
-    if args.task in ['ssl_mae', 'ssl_osc']:
+    if args.task in ['ssl_mae', 'ssl_osc', 'cosface']:
         from engine.run_logging import setup_run, save_config, log_environment, get_logger
         run_dir = setup_run(args)
         log_environment(args)
-        if args.manifest_path:
+        if args.task == 'cosface':
+            import json
+            from pathlib import Path
+            if args.manifest_path:  # an existing segments.csv, with classes.json next to it
+                args.custom_df_path = args.manifest_path
+                classes = json.load(open(Path(args.manifest_path).parent / 'classes.json'))
+                args.num_classes = len(classes) + 1
+            else:
+                from cosface_manifest import build_labeled_manifest
+                info = build_labeled_manifest(args.dataset, run_dir, log=get_logger().info)
+                args.custom_df_path, args.num_classes = info['segments'], info['num_classes']
+        elif args.manifest_path:
             args.custom_df_path = args.manifest_path
         elif args.dataset:
             from ssl_manifest import build_ssl_manifest
@@ -33,6 +44,10 @@ def main() -> None:
     elif args.task == 'ssl_osc':
         from engine.ssl_trainer import run_ssl_osc
         run_ssl_osc(args)
+
+    elif args.task == 'cosface':
+        from engine.cosface_trainer import run_cosface
+        run_cosface(args)
 
     elif args.task == 'supervised':
         from engine.trainer import run_supervised_experiment

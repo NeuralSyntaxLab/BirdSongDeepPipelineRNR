@@ -38,7 +38,8 @@ def get_model(args: argparse.Namespace) -> (MAENet | tuple[OSCNet, OSCNet] | RMR
                                             tuple[RMRSyllableClassifier, RMRSyllableClassifier]):
     if args.task == 'ssl_mae':
         model = MAENet(input_dim=args.input_dim, hidden_dim=args.hidden_dim, num_layers=args.num_layers,
-                       encoder_dropout=args.encoder_dropout, head_dropout=args.head_dropout)
+                       encoder_dropout=args.encoder_dropout, head_dropout=args.head_dropout,
+                       mask_token=args.mae_mask_value == 'token')
         model.to(args.device).train()
         return model
 

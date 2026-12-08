@@ -56,6 +56,10 @@ def get_task_config() -> argparse.Namespace:
     model_group.add_argument('--head-norm', action="store_true")
     model_group.add_argument('--pretrained-path', type=str, default="", help='Path to load pretrained weights.')
     model_group.add_argument('--finetune', action="store_true", help='If False, freezes encoder.')
+    model_group.add_argument('--projector-hidden-dim', default=1024, type=int,
+                             help='CosFace projector LayerNorm-Linear-GELU-Linear hidden width; 0 = no projector '
+                                  '(CosFace directly on the encoder output, the old architecture).')
+    model_group.add_argument('--projector-dim', default=256, type=int, help='CosFace projector output dim.')
 
     # training
     train_group = parser.add_argument_group('Training & Optimization')
@@ -84,6 +88,19 @@ def get_task_config() -> argparse.Namespace:
     aug_group.add_argument('--use-random-gain', action="store_true")
     aug_group.add_argument('--use-color-noise', action="store_true")
     aug_group.add_argument('--color-noise-chance', default=0.9, type=float)
+    aug_group.add_argument('--color-noise-snr-min', default=5.0, type=float, help='coloured-noise SNR range (dB)')
+    aug_group.add_argument('--color-noise-snr-max', default=25.0, type=float)
+    aug_group.add_argument('--use-gain-db', action="store_true",
+                           help='+-gain_db_max signal gain over the noise floor: shifts the coloured-noise SNR; '
+                                'no effect on examples without noise (see data/augmentations.py)')
+    aug_group.add_argument('--gain-db-max', default=12.0, type=float)
+    aug_group.add_argument('--use-random-eq', action="store_true", help='smooth random EQ curve on the power spectrogram')
+    aug_group.add_argument('--eq-chance', default=0.5, type=float)
+    aug_group.add_argument('--eq-max-db', default=6.0, type=float)
+    aug_group.add_argument('--use-reverb', action="store_true", help='synthetic exponential-decay room reverb')
+    aug_group.add_argument('--reverb-chance', default=0.3, type=float)
+    aug_group.add_argument('--reverb-rt60-min', default=0.05, type=float, help='seconds')
+    aug_group.add_argument('--reverb-rt60-max', default=0.3, type=float, help='seconds')
     aug_group.add_argument('--use-tf-mask', action="store_true")
     aug_group.add_argument('--freq-mask-param', default=8, type=int)
     aug_group.add_argument('--time-mask-param', default=8, type=int)
@@ -92,7 +109,31 @@ def get_task_config() -> argparse.Namespace:
     # task
     task_group = parser.add_argument_group('Task Specifics')
     task_group.add_argument('--task', type=str,
-                            choices=['ssl_mae', 'ssl_osc', 'supervised', 'semi-supervised'])
+                            choices=['ssl_mae', 'ssl_osc', 'supervised', 'semi-supervised', 'cosface'])
+    task_group.add_argument('--cosface-scale', type=float, default=30.0, help='CosFace logit scale s.')
+    task_group.add_argument('--cosface-margin', type=float, default=0.35, help='CosFace additive cosine margin m.')
+    task_group.add_argument('--cosface-background', action='store_true',
+                            help='Also learn a background (non-syllable) class; by default those frames are ignored.')
+    task_group.add_argument('--cosface-within-bird', action=argparse.BooleanOptionalAction, default=True,
+                            help='CosFace negatives only from the same bird (needs classes.json).')
+    task_group.add_argument('--best-metric', type=str, default='val_syl_loss', choices=['val_loss', 'val_syl_loss'],
+                            help='CosFace best-checkpoint criterion (minimised): frame or per-syllable val loss.')
+    task_group.add_argument('--mae-mask-mode', type=str, default='patch', choices=['patch', 'time_span'],
+                            help='patch: Bird-MAE random patches; time_span: whole-spectrum time spans (old).')
+    task_group.add_argument('--mae-mask-ratio', type=float, default=0.75, help='patch mode: fraction of patches masked')
+    task_group.add_argument('--mae-patch-freq-bins', type=int, default=32, help='patch height in linear-frequency bins')
+    task_group.add_argument('--mae-patch-frames', type=int, default=80, help='patch width in frames (80 = 160 ms)')
+    task_group.add_argument('--mae-span-min-frames', type=int, default=50, help='time_span mode: min span length')
+    task_group.add_argument('--mae-span-max-frames', type=int, default=200,
+                            help='time_span mode: max span length = period of the span grid')
+    task_group.add_argument('--mae-mask-value', type=str, default='token', choices=['token', 'zero'],
+                            help='masked cells: learned mask token (per bin) or 0 (old; 0 = silence after min-max)')
+    task_group.add_argument('--mae-loss-on', type=str, default='masked', choices=['masked', 'all'],
+                            help='reconstruction loss on masked cells only or on all cells (old)')
+    task_group.add_argument('--mae-visible-loss-weight', type=float, default=0.0,
+                            help='masked mode: loss = masked mean + w * visible mean')
+    task_group.add_argument('--mae-norm-target', action='store_true',
+                            help='per-patch normalised reconstruction targets (patch grid of mae_patch_*)')
     task_group.add_argument('--confidence-margin', type=float, default=0.95)
     task_group.add_argument('--consistency-loss-weight', type=float, default=1.0)
     task_group.add_argument('--ema-decay-start', type=float, default=0.995)
@@ -140,13 +181,19 @@ def _flatten_json_config(cfg: dict):
 
 
 def _validate_and_format_args(args: argparse.Namespace) -> argparse.Namespace:
-    assert args.task in ['ssl_mae', 'ssl_osc', 'supervised', 'semi-supervised'], args.task
-    if args.task in ['ssl_mae', 'ssl_osc'] and (args.dataset or args.manifest_path):
+    assert args.task in ['ssl_mae', 'ssl_osc', 'supervised', 'semi-supervised', 'cosface'], args.task
+    if args.task == 'cosface' and not (args.dataset or args.manifest_path):
+        raise ValueError("Task 'cosface' needs a 'dataset' section with annotations (or --manifest-path segments.csv).")
+    if args.task in ['ssl_mae', 'ssl_osc', 'cosface'] and (args.dataset or args.manifest_path):
         args.species = 'custom'  # the run's own manifest replaces the public datasets
     assert args.species in ['canary', 'bengalese_finch', 'custom', 'mixed'], args.species
 
     if args.task in ['supervised', 'semi-supervised']:
         if not args.bird:
             raise ValueError(f"Task '{args.task}' requires the '--bird' argument to target a specific individual.")
+
+    if args.use_gain_db and (not args.use_color_noise or args.color_noise_chance <= 0):
+        print("[WARN] use_gain_db is on but coloured noise is off (use_color_noise false or color_noise_chance 0): "
+              "the gain only acts through the noise SNR, so it has no effect.")
 
     return args

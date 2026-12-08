@@ -1,8 +1,10 @@
-"""Visualize how well a pretrained MAE/OSC encoder separates a bird's annotated syllable types.
+"""Visualize how well a pretrained MAE/OSC/CosFace encoder separates a bird's annotated syllable types.
 
 Takes the human-verified, segmented songs of one bird (all of them, or a random subset via
---n-songs), embeds them with the run's encoder (same preprocessing as embed.py), pools one
-embedding per annotated syllable and writes to --out-dir:
+--n-songs), embeds them with the run's encoder (same preprocessing and windowing as embed.py:
+data/windowing.py, per-window min-max; --legacy-window for the old per-song windowing; --features
+projector for a CosFace projector output), pools one embedding per annotated syllable and writes
+to --out-dir:
 
   umap_syllables.png    UMAP of syllable embeddings coloured by label, next to the same
                         projection of the raw spectrogram (the input-feature baseline)
@@ -46,7 +48,8 @@ from sklearn.preprocessing import StandardScaler
 from torchaudio.transforms import Spectrogram, AmplitudeToDB
 
 from data.birdsong_datasets import minmax_normalize
-from embed import load_encoder, encode
+from data.windowing import encode_windows, window_frames, window_info
+from embed import load_encoder, add_window_args, out_tag
 
 OTHER = 'other'
 
@@ -158,9 +161,11 @@ def main():
     p.add_argument('--n-songs', type=int, default=150, help='random subset of labelled songs; 0 = all')
     p.add_argument('--min-count', type=int, default=20, help=f'labels with fewer syllables become "{OTHER}"')
     p.add_argument('--exclude-labels', nargs='*', default=[], help='labels to drop entirely (e.g. noise)')
+    p.add_argument('--holdout-only', action='store_true',
+                   help="only songs not in the run manifest's train split (use for CosFace runs, which train on labels)")
     p.add_argument('--n-examples', type=int, default=3, help='songs shown in example_songs.png')
     p.add_argument('--out-dir', default=None)
-    p.add_argument('--context-s', type=float, default=0.5)
+    add_window_args(p)
     p.add_argument('--batch-windows', type=int, default=16)
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
@@ -170,20 +175,25 @@ def main():
     run_dir = Path(a.run_dir)
     cfg = json.load(open(run_dir / 'config.json'))
     ckpt_path = Path(a.checkpoint) if a.checkpoint else next(run_dir.glob('best_*.pt'))
-    encoder, ckpt_info = load_encoder(ckpt_path, cfg, a.device)
+    encoder, ckpt_info = load_encoder(ckpt_path, cfg, a.device, a.features)
     sr, hop = cfg['sr'], cfg['hop_length']
     frame_s = hop / sr
-    core, ctx = int(cfg['sample_dur'] * sr / hop), int(a.context_s * sr / hop)
+    core, ctx = window_frames(cfg['sample_dur'], sr, hop, a.context_s, a.legacy_window)
+    win = window_info(core, ctx, a.legacy_window, frame_s)
     step = ckpt_info.get('step', 'NA')
-    out = Path(a.out_dir or run_dir / 'visualize' / f"{a.bird}_step{step}_n{a.n_songs or 'all'}")
+    out = Path(a.out_dir or run_dir / 'visualize' / f"{a.bird}_step{step}_n{a.n_songs or 'all'}{out_tag(a, cfg)}")
     out.mkdir(parents=True, exist_ok=True)
 
     all_songs = select_songs(a.annotations, 0, a.seed)
     paths = find_audio([n for n, _ in all_songs], run_dir, cfg, a.bird)
     missing = [n for n, _ in all_songs if n not in paths]
+    if a.holdout_only:
+        m = pd.read_csv(run_dir / 'manifest.csv', usecols=['audio_file', 'split'])
+        train = {os.path.basename(f) for f in m.audio_file[m.split == 'train']}
+        paths = {n: f for n, f in paths.items() if n not in train}
     songs = select_songs(a.annotations, a.n_songs, a.seed, available=paths)  # subsample only songs with audio
-    print(f'checkpoint {ckpt_path} {ckpt_info}\n{len(songs)} labelled songs '
-          f'({len(missing)} audio files not found) -> {out}  device={a.device}', flush=True)
+    print(f'checkpoint {ckpt_path} {ckpt_info} features={a.features}\n{len(songs)} labelled songs '
+          f'({len(missing)} audio files not found) -> {out}  device={a.device}\nwindows {win}', flush=True)
 
     spec_fn = Spectrogram(n_fft=cfg['n_fft'], hop_length=hop, power=2).to(a.device)
     db_fn = AmplitudeToDB('power', top_db=80).to(a.device)
@@ -193,11 +203,12 @@ def main():
     with torch.no_grad():
         for si, (name, segs) in enumerate(songs):
             x, _ = librosa.load(paths[name], sr=sr, mono=True, res_type='soxr_vhq')
-            s = db_fn(spec_fn(torch.from_numpy(x).to(a.device))[1:].unsqueeze(0))
-            s = minmax_normalize(s).squeeze(0).T.contiguous()  # (T, F)
-            h = encode(encoder, s, core, ctx, a.batch_windows)  # (T, D)
+            s_db = db_fn(spec_fn(torch.from_numpy(x).to(a.device))[1:].unsqueeze(0))  # (1, F, T) dB
+            s = minmax_normalize(s_db).squeeze(0).T.contiguous()  # (T, F) per song: baseline features and plots
+            h = encode_windows(encoder, s_db.squeeze(0).T.contiguous(), core, ctx, a.batch_windows,
+                               legacy=a.legacy_window)  # (T, D)
             kept = []
-            for k, (on, off, label) in enumerate(segs):
+            for k, (on, off, label) in enumerate(s[:3] for s in segs):
                 f0, f1 = math.floor(on / frame_s), min(math.ceil(off / frame_s) + 1, h.shape[0])
                 if f1 <= f0 or str(label) in excl:
                     continue
@@ -235,7 +246,7 @@ def main():
     df['umap_x'], df['umap_y'] = ZE[:, 0], ZE[:, 1]
     fig, axes = plt.subplots(1, 2, figsize=(16, 7.5))
     scatter_labels(axes[0], ZE, y, cols, order,
-                   f'MAE encoder (step {step}) — kNN acc {metrics["encoder"]["knn_acc"]:.2f}')
+                   f'{cfg["task"]} encoder (step {step}) — kNN acc {metrics["encoder"]["knn_acc"]:.2f}')
     scatter_labels(axes[1], ZB, y, cols, order,
                    f'Spectrogram baseline — kNN acc {metrics["spectrogram"]["knn_acc"]:.2f}')
     handles = [plt.Line2D([], [], marker='o', ls='', color=cols[l], label=f'{l} (n={(y == l).sum()})') for l in order]
@@ -317,7 +328,8 @@ def main():
         plt.close(fig)
 
     df.drop(columns='song_idx').to_csv(out / 'syllables.csv', index=False)
-    json.dump(dict(checkpoint=str(ckpt_path), **ckpt_info, bird=a.bird, annotations=a.annotations,
+    json.dump(dict(checkpoint=str(ckpt_path), **ckpt_info, features=a.features, window=win, bird=a.bird,
+                   annotations=a.annotations,
                    n_songs=int(df.song_idx.nunique()), n_syllables=len(df), classes=order,
                    rare_labels=list(map(str, rare)), missing_audio=missing, projection=method,
                    metrics=metrics), open(out / 'metrics.json', 'w'), indent=2)

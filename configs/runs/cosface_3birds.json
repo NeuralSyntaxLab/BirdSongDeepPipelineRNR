@@ -1,0 +1,78 @@
+{
+  "_comment": "CosFace metric learning on human-verified songs of RO, LR06, lbrk219, starting from the MAE 6-bird encoder. Run: python main.py -c configs/runs/cosface_3birds.json",
+  "run_name": "cosface_3birds",
+  "task": "cosface",
+  "dataset": {
+    "data_root": "/home/labs/yardenc/vak/data",
+    "audio_glob": "**/wav/*.wav",
+    "human_verified_only": true,
+    "min_count": 20,
+    "exclude_labels": [],
+    "val_fraction": 0.1,
+    "seed": 0,
+    "birds": {
+      "RO": {
+        "annotations": [
+          "/home/labs/yardenc/vak/data/RO/RO_annotation_RO_nadave_haya_merged_07122026.json"
+        ]
+      },
+      "LR06": {
+        "annotations": [
+          "/home/labs/yardenc/vak/data/LR06/LR06_annotation_LR06_Ofek_oct26.json"
+        ]
+      },
+      "lbrk219": {
+        "annotations": [
+          "/home/labs/yardenc/vak/data/lbrk219/LBRK219__human_verified_nitzan.json"
+        ]
+      }
+    }
+  },
+  "system": {
+    "device": "cuda",
+    "train_num_workers": 8,
+    "val_num_workers": 2,
+    "log_dir": "logs",
+    "log_interval": 50,
+    "save_interval": 1000
+  },
+  "features": {
+    "sr": 32000,
+    "n_fft": 512,
+    "hop_length": 64,
+    "sample_dur": 3.0
+  },
+  "model": {
+    "input_dim": 256,
+    "hidden_dim": 512,
+    "num_layers": 2,
+    "encoder_dropout": 0.25,
+    "pretrained_path": "logs/ssl_mae/mae_6birds_2026_12_01_07_14_42/best_MAE_state_custom_2026_12_01_07_14_42.pt"
+  },
+  "training": {
+    "train_batch_size": 32,
+    "val_batch_size": 4,
+    "optimization_steps": 3000,
+    "val_frequency": 250,
+    "lr": 0.0005,
+    "encoder_lr_scale": 0.5,
+    "min_lr": 1e-06,
+    "lr_warmup_steps": 300,
+    "weight_decay": 0.05,
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.95,
+    "grad_clip_norm": 1.0,
+    "grad_accumulation_steps": 1
+  },
+  "augmentations": {
+    "augment": true,
+    "use_random_gain": true,
+    "use_color_noise": true,
+    "color_noise_chance": 0.5
+  },
+  "task_specific": {
+    "cosface_scale": 30.0,
+    "cosface_margin": 0.35,
+    "cosface_background": false
+  }
+}

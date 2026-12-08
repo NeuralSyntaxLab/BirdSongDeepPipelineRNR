@@ -14,19 +14,28 @@
     "seed": 0,
     "birds": {
       "LY10RB": {
-        "max_files": 4000
+        "max_files":6000
       },
       "LR06": {
-        "max_files": 4000
+        "max_files":6000
       },
       "lbrk219": {
-        "max_files": 4000
+        "max_files":6000
       },
       "lb4483": {
-        "max_files": 4000
+        "max_files":6000
       },
       "llb3": {
-        "max_files": 4000
+        "max_files":6000
+      },
+      "rb4459": {
+        "max_files":6000
+      },
+      "llb11": {
+        "max_files":6000
+      },
+      "llb16": {
+        "max_files":6000
       }
     }
   },

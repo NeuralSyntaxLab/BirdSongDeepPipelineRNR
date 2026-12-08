@@ -3,7 +3,7 @@
 #   mkdir -p logs/lsf && ARGS="--run-dir logs/ssl_mae/<run> --bird LR06 --annotations <ann.json> --n-songs 0" \
 #     bsub -env "all" < lsf/visualize.lsf
 #BSUB -J "birdsong_visualize"
-#BSUB -q long-gpu
+#BSUB -q short-gpu
 #BSUB -gpu "num=1:j_exclusive=yes"
 #BSUB -n 8
 #BSUB -R "rusage[mem=4000MB] span[hosts=1]"

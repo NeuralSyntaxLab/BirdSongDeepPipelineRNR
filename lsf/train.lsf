@@ -1,12 +1,15 @@
 #!/bin/bash
 # Train from a JSON run file on a GPU node. Submit from the repo root:
 #   mkdir -p logs/lsf && RUN=configs/runs/ssl_mae_tiny_2birds.json bsub -env "all" < lsf/train.lsf
+# Extra main.py arguments (override the run file) go in EXTRA_ARGS, e.g. the stage-1 checkpoint for CosFace:
+#   RUN=configs/runs/cosface_8birds_proj.json EXTRA_ARGS="--pretrained-path logs/ssl_mae/<run>/best_MAE_state_custom_<ts>.pt \
+#     --run-name cosface_8birds_proj_from_mae_patch" bsub -env "all" < lsf/train.lsf
 #BSUB -J "birdsong_train"
 #BSUB -q long-gpu
 #BSUB -gpu "num=1:j_exclusive=yes"
 #BSUB -n 8
 #BSUB -R "rusage[mem=4000MB] span[hosts=1]"
-#BSUB -W 1:00
+#BSUB -W 10:00
 #BSUB -o logs/lsf/%J.out
 #BSUB -e logs/lsf/%J.err
 
@@ -19,7 +22,7 @@ export PYTHONUNBUFFERED=1 MPLBACKEND=Agg
 export OMP_NUM_THREADS="${LSB_DJOB_NUMPROC:-4}" MKL_NUM_THREADS="${LSB_DJOB_NUMPROC:-4}"
 unset DISPLAY
 
-echo "$(date +%T) host $(hostname), job ${LSB_JOBID}, run file ${RUN}"
+echo "$(date +%T) host $(hostname), job ${LSB_JOBID}, run file ${RUN}, extra args: ${EXTRA_ARGS:-none}"
 nvidia-smi -L || true
-python -u main.py -c "$RUN"
+python -u main.py -c "$RUN" ${EXTRA_ARGS:-}
 echo "$(date +%T) finished"

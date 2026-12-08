@@ -1,0 +1,87 @@
+{
+  "_comment": "Smoke test of ssl_mae_span_8birds.json on 100 songs (50 RO + 50 LY10RB). Run: python main.py -c configs/runs/ssl_mae_span_tiny_2birds.json",
+  "run_name": "mae_span_tiny_2birds",
+  "task": "ssl_mae",
+  "dataset": {
+    "data_root": "/home/labs/yardenc/vak/data",
+    "include_glob": "**/chop_data/wav/*.wav",
+    "exclude_patterns": [
+      "/._",
+      "no_song"
+    ],
+    "min_duration_s": 1.0,
+    "val_fraction": 0.1,
+    "seed": 0,
+    "birds": {
+      "RO": {
+        "max_files": 50
+      },
+      "LY10RB": {
+        "max_files": 50
+      }
+    }
+  },
+  "system": {
+    "device": "cuda",
+    "train_num_workers": 4,
+    "val_num_workers": 2,
+    "log_dir": "logs",
+    "log_interval": 10,
+    "save_interval": 100
+  },
+  "features": {
+    "sr": 32000,
+    "n_fft": 512,
+    "hop_length": 64,
+    "sample_dur": 1.5
+  },
+  "model": {
+    "input_dim": 256,
+    "hidden_dim": 512,
+    "num_layers": 2,
+    "encoder_dropout": 0.25,
+    "head_dropout": 0.5
+  },
+  "training": {
+    "train_batch_size": 16,
+    "val_batch_size": 16,
+    "optimization_steps": 200,
+    "val_frequency": 50,
+    "lr": 0.0005,
+    "min_lr": 1e-06,
+    "lr_warmup_steps": 20,
+    "weight_decay": 0.05,
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.95,
+    "grad_clip_norm": 1.0,
+    "grad_accumulation_steps": 1
+  },
+  "augmentations": {
+    "_comment": "T2 channel augmentations (data/augmentations.py ChannelAugment). color_noise_chance is the probability of adding coloured noise; the +-12 dB gain only acts through that noise (SNR 5..25 dB shifted by U(-12, 12) -> -7..37 dB), it has no effect on examples without noise.",
+    "use_random_gain": false,
+    "use_color_noise": true,
+    "color_noise_chance": 0.2,
+    "color_noise_snr_min": 5.0,
+    "color_noise_snr_max": 25.0,
+    "use_gain_db": true,
+    "gain_db_max": 12.0,
+    "use_random_eq": true,
+    "eq_chance": 0.5,
+    "eq_max_db": 6.0,
+    "use_reverb": true,
+    "reverb_chance": 0.3,
+    "reverb_rt60_min": 0.05,
+    "reverb_rt60_max": 0.3
+  },
+  "task_specific": {
+    "mae_mask_mode": "time_span",
+    "mae_span_min_frames": 80,
+    "mae_span_max_frames": 300,
+    "mae_mask_value": "token",
+    "mae_loss_on": "masked",
+    "mae_visible_loss_weight": 0.0,
+    "mae_norm_target": false,
+    "mae_patch_freq_bins": 32,
+    "mae_patch_frames": 80
+  }
+}

@@ -6,14 +6,19 @@ from .rmr import RMREncoder
 
 
 class MAENet(nn.Module):
-    """ Masked Auto-Encoder SSL model"""
+    """ Masked Auto-Encoder SSL model. forward(x, mask) replaces the masked cells (mask (B, T, F) bool, True =
+    masked) by a learned per-bin mask token (mask_token=True; initialised at 0.5, mid-range, unlike silence = 0 after
+    min-max normalisation) or by 0 (mask_token=False, the old behaviour and old checkpoints). The BiLSTM sees the
+    mask tokens in place (SimMIM-style; Bird-MAE's encoder-on-visible-patches-only is not applicable). Without a
+    mask (inference, CosFace, embed) the encoder is unchanged."""
 
     def __init__(self,
                  input_dim: int = 256,
                  hidden_dim: int = 512,
                  num_layers: int = 2,
                  encoder_dropout: float = 0.25,
-                 head_dropout: float = 0.5):
+                 head_dropout: float = 0.5,
+                 mask_token: bool = False):
 
         super().__init__()
         self.encoder = RMREncoder(input_dim=input_dim, hidden_dim=hidden_dim, num_layers=num_layers,
@@ -22,7 +27,12 @@ class MAENet(nn.Module):
                                   nn.SiLU(),
                                   nn.Dropout(head_dropout),
                                   nn.Linear(2*hidden_dim, input_dim))
-    def forward(self, x):
+        self.mask_token = nn.Parameter(torch.full((input_dim,), 0.5)) if mask_token else None  # mid-range, not silence
+
+    def forward(self, x, mask=None):
+        if mask is not None:
+            fill = self.mask_token.to(x.dtype) if self.mask_token is not None else x.new_zeros(())
+            x = torch.where(mask, fill, x)
         x = self.encoder(x)
         return self.head(x)
 

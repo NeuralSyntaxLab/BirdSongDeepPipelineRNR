@@ -1,0 +1,25 @@
+#!/bin/bash
+# Zero-shot syllable labelling (segment -> embed -> DBSCAN) on a GPU node. Submit from the repo root, e.g.:
+#   ARGS="--run-dir logs/cosface/<run> --bird llb11 --audio-glob '/home/labs/yardenc/vak/data/llb11/*.wav' \
+#     --eval-annotations annotations/llb11_annotation.json" bsub -env "all" < lsf/zero_shot.lsf
+#BSUB -J "birdsong_zeroshot"
+#BSUB -q long-gpu
+#BSUB -gpu "num=1:j_exclusive=yes"
+#BSUB -n 8
+#BSUB -R "rusage[mem=4000MB] span[hosts=1]"
+#BSUB -W 3:00
+#BSUB -o logs/lsf/%J.out
+#BSUB -e logs/lsf/%J.err
+
+set -eo pipefail
+cd "${LS_SUBCWD:?submit this job from the repo root}"
+: "${ARGS:?set ARGS to the zero_shot_label.py arguments}"
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate /home/labs/yardenc/karby/.conda/envs/birdsong_ssl
+export PYTHONUNBUFFERED=1 MPLBACKEND=Agg OMP_NUM_THREADS="${LSB_DJOB_NUMPROC:-8}" MKL_NUM_THREADS="${LSB_DJOB_NUMPROC:-8}"
+unset DISPLAY
+
+echo "$(date +%T) host $(hostname), job ${LSB_JOBID}, args: ${ARGS}"
+nvidia-smi -L || true
+eval "python -u zero_shot_label.py ${ARGS}"  # eval: keeps the quoted --audio-glob unexpanded
+echo "$(date +%T) finished"

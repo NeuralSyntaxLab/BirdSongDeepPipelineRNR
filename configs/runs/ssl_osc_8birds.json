@@ -1,0 +1,107 @@
+{
+  "_comment": "OSC (online syllable clustering, DINO-style student / EMA teacher) as a competing first stage to the MAEs: same data, crops (1.5 s), steps and T2 augmentations (+ Bernoulli noise) as ssl_mae_patch_8birds.json. Checkpoint state_dict = EMA teacher; best_OSC_state_*.pt = final teacher (no selection criterion). Run: python main.py -c configs/runs/ssl_osc_8birds.json",
+  "run_name": "osc_8birds",
+  "task": "ssl_osc",
+  "dataset": {
+    "data_root": "/home/labs/yardenc/vak/data",
+    "include_glob": "**/chop_data/wav/*.wav",
+    "exclude_patterns": [
+      "/._",
+      "no_song"
+    ],
+    "min_duration_s": 1.0,
+    "val_fraction": 0.02,
+    "seed": 0,
+    "_comment_birds": "rb4459, llb11 and llb16 have no chop_data folder: their wavs are flat in <data_root>/<bird>/*.wav ('*.wav' does not match llb16's *.wav.csv files).",
+    "birds": {
+      "LY10RB": {
+        "max_files": 6000
+      },
+      "LR06": {
+        "max_files": 6000
+      },
+      "lbrk219": {
+        "max_files": 6000
+      },
+      "lb4483": {
+        "max_files": 6000
+      },
+      "llb3": {
+        "max_files": 6000
+      },
+      "rb4459": {
+        "max_files": 6000,
+        "include_glob": "*.wav"
+      },
+      "llb11": {
+        "max_files": 6000,
+        "include_glob": "*.wav"
+      },
+      "llb16": {
+        "max_files": 6000,
+        "include_glob": "*.wav"
+      }
+    }
+  },
+  "system": {
+    "device": "cuda",
+    "train_num_workers": 16,
+    "val_num_workers": 4,
+    "log_dir": "logs",
+    "log_interval": 100,
+    "save_interval": 2000
+  },
+  "features": {
+    "sr": 32000,
+    "n_fft": 512,
+    "hop_length": 64,
+    "sample_dur": 1.5
+  },
+  "model": {
+    "input_dim": 256,
+    "hidden_dim": 512,
+    "num_layers": 2,
+    "encoder_dropout": 0.25,
+    "num_clusters": 1024
+  },
+  "training": {
+    "train_batch_size": 64,
+    "val_batch_size": 32,
+    "optimization_steps": 10000,
+    "val_frequency": 500,
+    "lr": 0.0005,
+    "min_lr": 1e-06,
+    "lr_warmup_steps": 1000,
+    "weight_decay": 0.05,
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.95,
+    "grad_clip_norm": 1.0,
+    "grad_accumulation_steps": 1
+  },
+  "augmentations": {
+    "_comment": "T2 channel augmentations (data/augmentations.py ChannelAugment). color_noise_chance is the probability of adding coloured noise; the +-12 dB gain only acts through that noise (SNR 5..25 dB shifted by U(-12, 12) -> -7..37 dB), it has no effect on examples without noise.",
+    "_comment_random_gain": "use_random_gain = the original OSC recipe's spectrogram gain: the min-max normalised spectrogram of each view batch is scaled by U(0.5, 1) (data/augmentations.py apply_random_gain), so the two views also differ in overall level; color_noise_chance stays 0.2 (noise, and with it the +-12 dB gain, reaches only 20% of views).",
+    "use_random_gain": true,
+    "use_color_noise": true,
+    "color_noise_chance": 0.2,
+    "color_noise_snr_min": 5.0,
+    "color_noise_snr_max": 25.0,
+    "use_gain_db": true,
+    "gain_db_max": 12.0,
+    "use_random_eq": true,
+    "eq_chance": 0.5,
+    "eq_max_db": 6.0,
+    "use_reverb": true,
+    "reverb_chance": 0.3,
+    "reverb_rt60_min": 0.05,
+    "reverb_rt60_max": 0.3,
+    "use_bernoulli_noise": true,
+    "bernoulli_noise_chance": 0.9
+  },
+  "task_specific": {
+    "_comment": "EMA teacher momentum: linear ema_decay_start -> ema_decay_end over ema_warmup_steps (<= optimization_steps), then constant.",
+    "ema_decay_start": 0.996,
+    "ema_decay_end": 0.9995,
+    "ema_warmup_steps": 5000
+  }
+}

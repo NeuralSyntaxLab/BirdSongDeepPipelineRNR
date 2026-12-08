@@ -7,7 +7,8 @@ from torch.utils.data import DataLoader
 import pandas as pd
 import numpy as np
 
-from .birdsong_datasets import SSLDataset, BirdSongDataset, OSCDataTransforms, MAEDataTransforms, DataTransforms
+from .birdsong_datasets import IGNORE_LABEL_ABOVE, SSLDataset, BirdSongDataset, OSCDataTransforms, MAEDataTransforms, DataTransforms
+from .augmentations import channel_augment_from_args
 
 
 def _prepare_split_df(df_split: pd.DataFrame) -> pd.DataFrame:
@@ -85,13 +86,16 @@ def get_dataloaders(args: argparse.Namespace):
         if args.task == 'ssl_osc':
             data_transforms = OSCDataTransforms(
                 sr=args.sr, n_fft=args.n_fft, hop_length=args.hop_length, use_random_gain=args.use_random_gain,
-                use_color_noise=args.use_color_noise, color_noise_chance=args.color_noise_chance,
-                use_bernoulli_noise=args.use_bernoulli_noise, bernoulli_noise_chance=args.bernoulli_noise_chance)
+                use_bernoulli_noise=args.use_bernoulli_noise, bernoulli_noise_chance=args.bernoulli_noise_chance,
+                channel_aug=channel_augment_from_args(args))
 
         elif args.task == 'ssl_mae':
             data_transforms = MAEDataTransforms(
                 sr=args.sr, n_fft=args.n_fft, hop_length=args.hop_length, use_random_gain=args.use_random_gain,
-                use_color_noise=args.use_color_noise, color_noise_chance=args.color_noise_chance)
+                use_bernoulli_noise=args.use_bernoulli_noise, bernoulli_noise_chance=args.bernoulli_noise_chance,
+                mask_mode=args.mae_mask_mode, mask_ratio=args.mae_mask_ratio, patch_frames=args.mae_patch_frames,
+                patch_bins=args.mae_patch_freq_bins, span_min_frames=args.mae_span_min_frames,
+                span_max_frames=args.mae_span_max_frames, channel_aug=channel_augment_from_args(args))
 
         return train_loader, data_transforms.to(args.device)
 
@@ -117,8 +121,9 @@ def get_dataloaders(args: argparse.Namespace):
     test_df = _prepare_split_df(df[df['split'] == 'test'])
     val_df = _prepare_split_df(df[df['split'] == 'val'])
 
-    assert train_df.label.unique().shape[0] == test_df.label.unique().shape[0]
-    num_classes = train_df.label.unique().shape[0] + 1  # +1 for background class
+    n_valid = lambda d: d.label[d.label <= IGNORE_LABEL_ABOVE].unique().shape[0]  # ignored labels don't count
+    assert n_valid(train_df) == n_valid(test_df)
+    num_classes = n_valid(train_df) + 1  # +1 for background class
 
     train_set = BirdSongDataset(train_df, sample_dur=args.sample_dur, sr=args.sr, hop_length=args.hop_length, crop=True)
     train_loader = DataLoader(train_set, batch_size=args.train_batch_size, shuffle=True, persistent_workers=True,
@@ -132,7 +137,7 @@ def get_dataloaders(args: argparse.Namespace):
         val_set = BirdSongDataset(val_df, sr=args.sr, hop_length=args.hop_length, test=True)
         val_loader = DataLoader(val_set, batch_size=args.val_batch_size, shuffle=False, collate_fn=val_set.collate_fn,
                                 num_workers=args.val_num_workers, persistent_workers=True)
-        assert val_df.label.unique().shape[0] == test_df.label.unique().shape[0]
+        assert n_valid(val_df) == n_valid(test_df)
     else:
         val_loader = None
 

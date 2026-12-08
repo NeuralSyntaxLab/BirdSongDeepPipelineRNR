@@ -1,0 +1,109 @@
+{
+  "_comment": "MAE SSL, longer masked time spans: 160-600 ms (80-300 frames, all bins), one per 600 ms period with U[0, 300 ms] start jitter, learned mask token, loss on masked cells only; 1.5 s crops; T2 augmentations. Old ablation = mae_mask_mode time_span + mae_mask_value zero + mae_loss_on all (50/200 frames). Run: python main.py -c configs/runs/ssl_mae_span_8birds.json",
+  "run_name": "mae_span_8birds",
+  "task": "ssl_mae",
+  "dataset": {
+    "data_root": "/home/labs/yardenc/vak/data",
+    "include_glob": "**/chop_data/wav/*.wav",
+    "exclude_patterns": [
+      "/._",
+      "no_song"
+    ],
+    "min_duration_s": 1.0,
+    "val_fraction": 0.02,
+    "seed": 0,
+    "_comment_birds": "rb4459, llb11 and llb16 have no chop_data folder: their wavs are flat in <data_root>/<bird>/*.wav ('*.wav' does not match llb16's *.wav.csv files).",
+    "birds": {
+      "LY10RB": {
+        "max_files": 6000
+      },
+      "LR06": {
+        "max_files": 6000
+      },
+      "lbrk219": {
+        "max_files": 6000
+      },
+      "lb4483": {
+        "max_files": 6000
+      },
+      "llb3": {
+        "max_files": 6000
+      },
+      "rb4459": {
+        "max_files": 6000,
+        "include_glob": "*.wav"
+      },
+      "llb11": {
+        "max_files": 6000,
+        "include_glob": "*.wav"
+      },
+      "llb16": {
+        "max_files": 6000,
+        "include_glob": "*.wav"
+      }
+    }
+  },
+  "system": {
+    "device": "cuda",
+    "train_num_workers": 16,
+    "val_num_workers": 4,
+    "log_dir": "logs",
+    "log_interval": 100,
+    "save_interval": 2000
+  },
+  "features": {
+    "sr": 32000,
+    "n_fft": 512,
+    "hop_length": 64,
+    "sample_dur": 1.5
+  },
+  "model": {
+    "input_dim": 256,
+    "hidden_dim": 512,
+    "num_layers": 2,
+    "encoder_dropout": 0.25,
+    "head_dropout": 0.5
+  },
+  "training": {
+    "train_batch_size": 64,
+    "val_batch_size": 32,
+    "optimization_steps": 10000,
+    "val_frequency": 500,
+    "lr": 0.0005,
+    "min_lr": 1e-06,
+    "lr_warmup_steps": 1000,
+    "weight_decay": 0.05,
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.95,
+    "grad_clip_norm": 1.0,
+    "grad_accumulation_steps": 1
+  },
+  "augmentations": {
+    "_comment": "T2 channel augmentations (data/augmentations.py ChannelAugment). color_noise_chance is the probability of adding coloured noise; the +-12 dB gain only acts through that noise (SNR 5..25 dB shifted by U(-12, 12) -> -7..37 dB), it has no effect on examples without noise.",
+    "use_random_gain": false,
+    "use_color_noise": true,
+    "color_noise_chance": 0.2,
+    "color_noise_snr_min": 5.0,
+    "color_noise_snr_max": 25.0,
+    "use_gain_db": true,
+    "gain_db_max": 12.0,
+    "use_random_eq": true,
+    "eq_chance": 0.5,
+    "eq_max_db": 6.0,
+    "use_reverb": true,
+    "reverb_chance": 0.3,
+    "reverb_rt60_min": 0.05,
+    "reverb_rt60_max": 0.3
+  },
+  "task_specific": {
+    "mae_mask_mode": "time_span",
+    "mae_span_min_frames": 80,
+    "mae_span_max_frames": 300,
+    "mae_mask_value": "token",
+    "mae_loss_on": "masked",
+    "mae_visible_loss_weight": 0.0,
+    "mae_norm_target": false,
+    "mae_patch_freq_bins": 32,
+    "mae_patch_frames": 80
+  }
+}
