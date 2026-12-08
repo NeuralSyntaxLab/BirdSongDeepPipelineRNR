@@ -1,0 +1,207 @@
+2026-12-08 04:10:42 | [RUN] dir: logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42
+2026-12-08 04:10:44 | [ENV] torch 2.6.0+cu124, device=cuda, cuda_available=True
+2026-12-08 04:10:44 | [ENV] GPU: NVIDIA A40
+2026-12-08 04:10:47 | [DATA] LY10RB: 19689 files found, 19689 selected (/home/labs/yardenc/vak/data/LY10RB/**/chop_data/wav/*.wav)
+2026-12-08 04:10:52 | [DATA] LR06: 15844 files found, 15844 selected (/home/labs/yardenc/vak/data/LR06/**/chop_data/wav/*.wav)
+2026-12-08 04:10:53 | [DATA] lbrk219: 4496 files found, 4496 selected (/home/labs/yardenc/vak/data/lbrk219/**/chop_data/wav/*.wav)
+2026-12-08 04:10:54 | [DATA] lb4483: 5936 files found, 5936 selected (/home/labs/yardenc/vak/data/lb4483/**/chop_data/wav/*.wav)
+2026-12-08 04:10:54 | [DATA] llb3: 2326 files found, 2326 selected (/home/labs/yardenc/vak/data/llb3/**/chop_data/wav/*.wav)
+2026-12-08 04:10:54 | [DATA] rb4459: 334 files found, 334 selected (/home/labs/yardenc/vak/data/rb4459/*.wav)
+2026-12-08 04:10:56 | [DATA] llb11: 5227 files found, 5227 selected (/home/labs/yardenc/vak/data/llb11/*.wav)
+2026-12-08 04:10:56 | [DATA] llb16: 1452 files found, 1452 selected (/home/labs/yardenc/vak/data/llb16/*.wav)
+2026-12-08 04:33:12 | [DATA] manifest summary (count, minutes):
+               count  minutes
+bird    split                
+LR06    train  15527   5219.6
+        val      317    105.6
+LY10RB  train  19295   6304.2
+        val      394    134.5
+lb4483  train   5817   4210.8
+        val      119     89.8
+lbrk219 train   4406   1724.7
+        val       90     32.2
+llb11   train   5122   1823.0
+        val      105     36.9
+llb16   train   1423    480.4
+        val       29     11.6
+llb3    train   2279   1252.9
+        val       47     23.0
+rb4459  train    327    182.1
+        val        7      4.2
+2026-12-08 04:33:12 | [DATA] manifest saved: logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42/manifest.csv
+2026-12-08 04:33:26 | [MODEL] #parameters: 10_640_384
+2026-12-08 04:33:26 | [DATA] train files: 54196, batches/epoch: 846, val files: 1108
+2026-12-08 04:33:26 | [TRAIN] steps=20000, batch=64, crop=1.5s, lr=0.0005, warmup=1000
+2026-12-08 04:33:26 | [MAE] mask patch 80 frames x 32 bins, ratio 0.75, value=token, loss_on=masked, visible_weight=0.0, norm_target=False
+2026-12-08 04:33:56 | [TRAIN] step    100/20000 | loss 0.047443 | lr 5.00e-05 | grad_norm 0.145 | mask_frac 0.750 |  3.37 it/s | elapsed 0:00:29 | eta 1:38:26 | gpu_mem 5.19GB
+2026-12-08 04:34:12 | [TRAIN] step    200/20000 | loss 0.026538 | lr 1.00e-04 | grad_norm 0.124 | mask_frac 0.750 |  6.11 it/s | elapsed 0:00:46 | eta 1:15:58 | gpu_mem 5.19GB
+2026-12-08 04:34:28 | [TRAIN] step    300/20000 | loss 0.022929 | lr 1.50e-04 | grad_norm 0.069 | mask_frac 0.750 |  6.12 it/s | elapsed 0:01:02 | eta 1:08:17 | gpu_mem 5.19GB
+2026-12-08 04:34:45 | [TRAIN] step    400/20000 | loss 0.021463 | lr 2.00e-04 | grad_norm 0.050 | mask_frac 0.750 |  6.12 it/s | elapsed 0:01:18 | eta 1:04:17 | gpu_mem 5.19GB
+2026-12-08 04:35:06 | [TRAIN] step    500/20000 | loss 0.020162 | lr 2.50e-04 | grad_norm 0.053 | mask_frac 0.750 | val_loss 0.020989 (best) |  4.70 it/s | elapsed 0:01:40 | eta 1:05:00 | gpu_mem 5.19GB
+2026-12-08 04:35:09 | [PROGRESS] status plateau | train loss -57.5% | best val 0.02099 @ 500 (0 steps ago) | gap +0.0008272
+2026-12-08 04:35:26 | [TRAIN] step    600/20000 | loss 0.018487 | lr 3.00e-04 | grad_norm 0.042 | mask_frac 0.750 |  5.06 it/s | elapsed 0:01:59 | eta 1:04:32 | gpu_mem 5.19GB
+2026-12-08 04:35:42 | [TRAIN] step    700/20000 | loss 0.017419 | lr 3.50e-04 | grad_norm 0.308 | mask_frac 0.750 |  6.10 it/s | elapsed 0:02:16 | eta 1:02:34 | gpu_mem 5.19GB
+2026-12-08 04:35:59 | [TRAIN] step    800/20000 | loss 0.016507 | lr 4.00e-04 | grad_norm 0.034 | mask_frac 0.750 |  6.10 it/s | elapsed 0:02:32 | eta 1:01:01 | gpu_mem 5.19GB
+2026-12-08 04:36:16 | [TRAIN] step    900/20000 | loss 0.015433 | lr 4.50e-04 | grad_norm 0.028 | mask_frac 0.750 |  5.88 it/s | elapsed 0:02:49 | eta 0:59:58 | gpu_mem 5.19GB
+2026-12-08 04:36:35 | [TRAIN] step   1000/20000 | loss 0.014607 | lr 5.00e-04 | grad_norm 0.028 | mask_frac 0.750 | val_loss 0.015548 (best) |  5.10 it/s | elapsed 0:03:09 | eta 0:59:54 | gpu_mem 5.19GB
+2026-12-08 04:36:36 | [PROGRESS] status improving | train loss -69.2% | log-loss slope -0.611/1k | best val 0.01555 @ 1000 (0 steps ago) | gap +0.0009405
+2026-12-08 04:36:52 | [TRAIN] step   1100/20000 | loss 0.013901 | lr 5.00e-04 | grad_norm 0.021 | mask_frac 0.750 |  5.87 it/s | elapsed 0:03:26 | eta 0:59:03 | gpu_mem 5.19GB
+2026-12-08 04:37:09 | [TRAIN] step   1200/20000 | loss 0.013065 | lr 5.00e-04 | grad_norm 0.019 | mask_frac 0.750 |  6.09 it/s | elapsed 0:03:42 | eta 0:58:08 | gpu_mem 5.19GB
+2026-12-08 04:37:25 | [TRAIN] step   1300/20000 | loss 0.012703 | lr 5.00e-04 | grad_norm 0.017 | mask_frac 0.750 |  6.09 it/s | elapsed 0:03:59 | eta 0:57:19 | gpu_mem 5.19GB
+2026-12-08 04:37:42 | [TRAIN] step   1400/20000 | loss 0.012204 | lr 4.99e-04 | grad_norm 0.016 | mask_frac 0.750 |  6.08 it/s | elapsed 0:04:15 | eta 0:56:34 | gpu_mem 5.19GB
+2026-12-08 04:38:01 | [TRAIN] step   1500/20000 | loss 0.011801 | lr 4.99e-04 | grad_norm 0.015 | mask_frac 0.750 | val_loss 0.012552 (best) |  5.12 it/s | elapsed 0:04:35 | eta 0:56:32 | gpu_mem 5.19GB
+2026-12-08 04:38:02 | [PROGRESS] status improving | train loss -75.1% | log-loss slope -0.345/1k | best val 0.01255 @ 1500 (0 steps ago) | gap +0.0007508
+2026-12-08 04:38:18 | [TRAIN] step   1600/20000 | loss 0.011466 | lr 4.99e-04 | grad_norm 0.014 | mask_frac 0.750 |  5.90 it/s | elapsed 0:04:51 | eta 0:55:57 | gpu_mem 5.19GB
+2026-12-08 04:38:35 | [TRAIN] step   1700/20000 | loss 0.011251 | lr 4.98e-04 | grad_norm 0.014 | mask_frac 0.750 |  5.89 it/s | elapsed 0:05:08 | eta 0:55:25 | gpu_mem 5.19GB
+2026-12-08 04:38:51 | [TRAIN] step   1800/20000 | loss 0.011032 | lr 4.98e-04 | grad_norm 0.013 | mask_frac 0.750 |  6.09 it/s | elapsed 0:05:25 | eta 0:54:50 | gpu_mem 5.19GB
+2026-12-08 04:39:08 | [TRAIN] step   1900/20000 | loss 0.010676 | lr 4.97e-04 | grad_norm 0.012 | mask_frac 0.750 |  6.09 it/s | elapsed 0:05:41 | eta 0:54:16 | gpu_mem 5.19GB
+2026-12-08 04:39:28 | [TRAIN] step   2000/20000 | loss 0.010458 | lr 4.97e-04 | grad_norm 0.012 | mask_frac 0.750 | val_loss 0.011203 (best) |  5.07 it/s | elapsed 0:06:01 | eta 0:54:14 | gpu_mem 5.19GB
+2026-12-08 04:39:28 | [PROGRESS] status improving | train loss -78.0% | log-loss slope -0.236/1k | best val 0.0112 @ 2000 (0 steps ago) | gap +0.0007451
+2026-12-08 04:39:28 | [CKPT] SSL Model saved at: logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42/step(2000)_MAE_state_custom_2026_12_08_04_10_42.pt
+2026-12-08 04:39:45 | [TRAIN] step   2100/20000 | loss 0.010427 | lr 4.96e-04 | grad_norm 0.013 | mask_frac 0.750 |  5.88 it/s | elapsed 0:06:18 | eta 0:53:46 | gpu_mem 5.22GB
+2026-12-08 04:40:01 | [TRAIN] step   2200/20000 | loss 0.010219 | lr 4.95e-04 | grad_norm 0.012 | mask_frac 0.750 |  6.09 it/s | elapsed 0:06:34 | eta 0:53:15 | gpu_mem 5.22GB
+2026-12-08 04:40:17 | [TRAIN] step   2300/20000 | loss 0.009861 | lr 4.94e-04 | grad_norm 0.010 | mask_frac 0.750 |  6.09 it/s | elapsed 0:06:51 | eta 0:52:46 | gpu_mem 5.22GB
+2026-12-08 04:40:34 | [TRAIN] step   2400/20000 | loss 0.009993 | lr 4.93e-04 | grad_norm 0.011 | mask_frac 0.750 |  6.09 it/s | elapsed 0:07:07 | eta 0:52:17 | gpu_mem 5.22GB
+2026-12-08 04:40:54 | [TRAIN] step   2500/20000 | loss 0.009779 | lr 4.92e-04 | grad_norm 0.011 | mask_frac 0.750 | val_loss 0.010300 (best) |  5.06 it/s | elapsed 0:07:27 | eta 0:52:13 | gpu_mem 5.22GB
+2026-12-08 04:40:54 | [PROGRESS] status improving | train loss -79.4% | log-loss slope -0.146/1k | best val 0.0103 @ 2500 (0 steps ago) | gap +0.0005213
+2026-12-08 04:41:11 | [TRAIN] step   2600/20000 | loss 0.009531 | lr 4.91e-04 | grad_norm 0.010 | mask_frac 0.750 |  5.71 it/s | elapsed 0:07:45 | eta 0:51:52 | gpu_mem 5.22GB
+2026-12-08 04:41:28 | [TRAIN] step   2700/20000 | loss 0.009459 | lr 4.90e-04 | grad_norm 0.012 | mask_frac 0.750 |  6.07 it/s | elapsed 0:08:01 | eta 0:51:25 | gpu_mem 5.22GB
+2026-12-08 04:41:44 | [TRAIN] step   2800/20000 | loss 0.009348 | lr 4.89e-04 | grad_norm 0.010 | mask_frac 0.750 |  6.07 it/s | elapsed 0:08:18 | eta 0:50:59 | gpu_mem 5.22GB
+2026-12-08 04:42:01 | [TRAIN] step   2900/20000 | loss 0.009193 | lr 4.88e-04 | grad_norm 0.010 | mask_frac 0.750 |  6.07 it/s | elapsed 0:08:34 | eta 0:50:34 | gpu_mem 5.22GB
+2026-12-08 04:42:20 | [TRAIN] step   3000/20000 | loss 0.009386 | lr 4.86e-04 | grad_norm 0.011 | mask_frac 0.750 | val_loss 0.009718 (best) |  5.06 it/s | elapsed 0:08:54 | eta 0:50:27 | gpu_mem 5.22GB
+2026-12-08 04:42:21 | [PROGRESS] status improving | train loss -80.2% | log-loss slope -0.108/1k | best val 0.009718 @ 3000 (0 steps ago) | gap +0.0003322
+2026-12-08 04:42:37 | [TRAIN] step   3100/20000 | loss 0.009143 | lr 4.85e-04 | grad_norm 0.010 | mask_frac 0.750 |  5.90 it/s | elapsed 0:09:11 | eta 0:50:05 | gpu_mem 5.22GB
+2026-12-08 04:42:54 | [TRAIN] step   3200/20000 | loss 0.009033 | lr 4.84e-04 | grad_norm 0.010 | mask_frac 0.750 |  6.06 it/s | elapsed 0:09:27 | eta 0:49:40 | gpu_mem 5.22GB
+2026-12-08 04:43:10 | [TRAIN] step   3300/20000 | loss 0.008964 | lr 4.82e-04 | grad_norm 0.009 | mask_frac 0.750 |  6.06 it/s | elapsed 0:09:44 | eta 0:49:16 | gpu_mem 5.22GB
+2026-12-08 04:43:28 | [TRAIN] step   3400/20000 | loss 0.008931 | lr 4.81e-04 | grad_norm 0.009 | mask_frac 0.750 |  5.82 it/s | elapsed 0:10:01 | eta 0:48:56 | gpu_mem 5.22GB
+2026-12-08 04:43:47 | [TRAIN] step   3500/20000 | loss 0.008856 | lr 4.79e-04 | grad_norm 0.009 | mask_frac 0.750 | val_loss 0.009238 (best) |  5.05 it/s | elapsed 0:10:21 | eta 0:48:48 | gpu_mem 5.22GB
+2026-12-08 04:43:48 | [PROGRESS] status improving | train loss -81.3% | log-loss slope -0.082/1k | best val 0.009238 @ 3500 (0 steps ago) | gap +0.0003815
+2026-12-08 04:44:04 | [TRAIN] step   3600/20000 | loss 0.008808 | lr 4.77e-04 | grad_norm 0.010 | mask_frac 0.750 |  5.88 it/s | elapsed 0:10:38 | eta 0:48:27 | gpu_mem 5.22GB
+2026-12-08 04:44:21 | [TRAIN] step   3700/20000 | loss 0.008688 | lr 4.75e-04 | grad_norm 0.009 | mask_frac 0.750 |  6.05 it/s | elapsed 0:10:54 | eta 0:48:04 | gpu_mem 5.22GB
+2026-12-08 04:44:37 | [TRAIN] step   3800/20000 | loss 0.008645 | lr 4.74e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.05 it/s | elapsed 0:11:11 | eta 0:47:41 | gpu_mem 5.22GB
+2026-12-08 04:44:54 | [TRAIN] step   3900/20000 | loss 0.008613 | lr 4.72e-04 | grad_norm 0.009 | mask_frac 0.750 |  6.05 it/s | elapsed 0:11:27 | eta 0:47:19 | gpu_mem 5.22GB
+2026-12-08 04:45:14 | [TRAIN] step   4000/20000 | loss 0.008565 | lr 4.70e-04 | grad_norm 0.009 | mask_frac 0.750 | val_loss 0.008788 (best) |  5.05 it/s | elapsed 0:11:47 | eta 0:47:10 | gpu_mem 5.22GB
+2026-12-08 04:45:14 | [PROGRESS] status improving | train loss -81.9% | log-loss slope -0.072/1k | best val 0.008788 @ 4000 (0 steps ago) | gap +0.0002224
+2026-12-08 04:45:14 | [CKPT] SSL Model saved at: logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42/step(4000)_MAE_state_custom_2026_12_08_04_10_42.pt
+2026-12-08 04:45:31 | [TRAIN] step   4100/20000 | loss 0.008422 | lr 4.68e-04 | grad_norm 0.008 | mask_frac 0.750 |  5.80 it/s | elapsed 0:12:04 | eta 0:46:51 | gpu_mem 5.22GB
+2026-12-08 04:45:48 | [TRAIN] step   4200/20000 | loss 0.008357 | lr 4.66e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:12:21 | eta 0:46:29 | gpu_mem 5.22GB
+2026-12-08 04:46:05 | [TRAIN] step   4300/20000 | loss 0.008511 | lr 4.64e-04 | grad_norm 0.008 | mask_frac 0.750 |  5.84 it/s | elapsed 0:12:38 | eta 0:46:09 | gpu_mem 5.22GB
+2026-12-08 04:46:21 | [TRAIN] step   4400/20000 | loss 0.008217 | lr 4.62e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:12:55 | eta 0:45:48 | gpu_mem 5.22GB
+2026-12-08 04:46:41 | [TRAIN] step   4500/20000 | loss 0.008320 | lr 4.59e-04 | grad_norm 0.008 | mask_frac 0.750 | val_loss 0.008573 (best) |  5.10 it/s | elapsed 0:13:14 | eta 0:45:37 | gpu_mem 5.22GB
+2026-12-08 04:46:41 | [PROGRESS] status improving | train loss -82.6% | log-loss slope -0.069/1k | best val 0.008573 @ 4500 (0 steps ago) | gap +0.0002532
+2026-12-08 04:46:58 | [TRAIN] step   4600/20000 | loss 0.008276 | lr 4.57e-04 | grad_norm 0.008 | mask_frac 0.750 |  5.88 it/s | elapsed 0:13:31 | eta 0:45:17 | gpu_mem 5.22GB
+2026-12-08 04:47:14 | [TRAIN] step   4700/20000 | loss 0.008416 | lr 4.55e-04 | grad_norm 0.010 | mask_frac 0.750 |  6.04 it/s | elapsed 0:13:48 | eta 0:44:56 | gpu_mem 5.22GB
+2026-12-08 04:47:31 | [TRAIN] step   4800/20000 | loss 0.008135 | lr 4.52e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:14:04 | eta 0:44:35 | gpu_mem 5.22GB
+2026-12-08 04:47:47 | [TRAIN] step   4900/20000 | loss 0.008188 | lr 4.50e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.05 it/s | elapsed 0:14:21 | eta 0:44:14 | gpu_mem 5.22GB
+2026-12-08 04:48:07 | [TRAIN] step   5000/20000 | loss 0.007968 | lr 4.47e-04 | grad_norm 0.008 | mask_frac 0.750 | val_loss 0.008382 (best) |  5.03 it/s | elapsed 0:14:41 | eta 0:44:03 | gpu_mem 5.22GB
+2026-12-08 04:48:08 | [PROGRESS] status improving | train loss -83.0% | log-loss slope -0.055/1k | best val 0.008382 @ 5000 (0 steps ago) | gap +0.0004147
+2026-12-08 04:48:25 | [TRAIN] step   5100/20000 | loss 0.008140 | lr 4.45e-04 | grad_norm 0.008 | mask_frac 0.750 |  5.67 it/s | elapsed 0:14:58 | eta 0:43:46 | gpu_mem 5.22GB
+2026-12-08 04:48:42 | [TRAIN] step   5200/20000 | loss 0.007952 | lr 4.42e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:15:15 | eta 0:43:25 | gpu_mem 5.22GB
+2026-12-08 04:48:58 | [TRAIN] step   5300/20000 | loss 0.008001 | lr 4.39e-04 | grad_norm 0.009 | mask_frac 0.750 |  6.04 it/s | elapsed 0:15:32 | eta 0:43:05 | gpu_mem 5.22GB
+2026-12-08 04:49:15 | [TRAIN] step   5400/20000 | loss 0.007940 | lr 4.37e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.03 it/s | elapsed 0:15:48 | eta 0:42:44 | gpu_mem 5.22GB
+2026-12-08 04:49:35 | [TRAIN] step   5500/20000 | loss 0.007977 | lr 4.34e-04 | grad_norm 0.008 | mask_frac 0.750 | val_loss 0.008228 (best) |  5.03 it/s | elapsed 0:16:08 | eta 0:42:33 | gpu_mem 5.22GB
+2026-12-08 04:49:35 | [PROGRESS] status improving | train loss -83.2% | log-loss slope -0.048/1k | best val 0.008228 @ 5500 (0 steps ago) | gap +0.0002514
+2026-12-08 04:49:52 | [TRAIN] step   5600/20000 | loss 0.007991 | lr 4.31e-04 | grad_norm 0.009 | mask_frac 0.750 |  5.88 it/s | elapsed 0:16:25 | eta 0:42:14 | gpu_mem 5.22GB
+2026-12-08 04:50:08 | [TRAIN] step   5700/20000 | loss 0.007824 | lr 4.28e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:16:42 | eta 0:41:53 | gpu_mem 5.22GB
+2026-12-08 04:50:25 | [TRAIN] step   5800/20000 | loss 0.007853 | lr 4.25e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:16:58 | eta 0:41:33 | gpu_mem 5.22GB
+2026-12-08 04:50:41 | [TRAIN] step   5900/20000 | loss 0.007825 | lr 4.22e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.04 it/s | elapsed 0:17:15 | eta 0:41:13 | gpu_mem 5.22GB
+2026-12-08 04:51:02 | [TRAIN] step   6000/20000 | loss 0.007894 | lr 4.19e-04 | grad_norm 0.009 | mask_frac 0.750 | val_loss 0.007954 (best) |  4.90 it/s | elapsed 0:17:35 | eta 0:41:02 | gpu_mem 5.22GB
+2026-12-08 04:51:02 | [PROGRESS] status improving | train loss -83.4% | log-loss slope -0.041/1k | best val 0.007954 @ 6000 (0 steps ago) | gap +5.981e-05
+2026-12-08 04:51:02 | [CKPT] SSL Model saved at: logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42/step(6000)_MAE_state_custom_2026_12_08_04_10_42.pt
+2026-12-08 04:51:19 | [TRAIN] step   6100/20000 | loss 0.007826 | lr 4.16e-04 | grad_norm 0.008 | mask_frac 0.750 |  5.86 it/s | elapsed 0:17:52 | eta 0:40:44 | gpu_mem 5.22GB
+2026-12-08 04:51:35 | [TRAIN] step   6200/20000 | loss 0.007804 | lr 4.13e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.03 it/s | elapsed 0:18:09 | eta 0:40:24 | gpu_mem 5.22GB
+2026-12-08 04:51:52 | [TRAIN] step   6300/20000 | loss 0.007661 | lr 4.10e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.03 it/s | elapsed 0:18:25 | eta 0:40:04 | gpu_mem 5.22GB
+2026-12-08 04:52:08 | [TRAIN] step   6400/20000 | loss 0.007638 | lr 4.07e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:18:42 | eta 0:39:44 | gpu_mem 5.22GB
+2026-12-08 04:52:28 | [TRAIN] step   6500/20000 | loss 0.007655 | lr 4.04e-04 | grad_norm 0.008 | mask_frac 0.750 | val_loss 0.007724 (best) |  5.03 it/s | elapsed 0:19:02 | eta 0:39:32 | gpu_mem 5.22GB
+2026-12-08 04:52:29 | [PROGRESS] status improving | train loss -83.9% | log-loss slope -0.036/1k | best val 0.007724 @ 6500 (0 steps ago) | gap +6.892e-05
+2026-12-08 04:52:45 | [TRAIN] step   6600/20000 | loss 0.007683 | lr 4.00e-04 | grad_norm 0.008 | mask_frac 0.750 |  5.87 it/s | elapsed 0:19:19 | eta 0:39:13 | gpu_mem 5.22GB
+2026-12-08 04:53:02 | [TRAIN] step   6700/20000 | loss 0.007612 | lr 3.97e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:19:35 | eta 0:38:53 | gpu_mem 5.22GB
+2026-12-08 04:53:19 | [TRAIN] step   6800/20000 | loss 0.007581 | lr 3.94e-04 | grad_norm 0.008 | mask_frac 0.750 |  5.84 it/s | elapsed 0:19:52 | eta 0:38:35 | gpu_mem 5.22GB
+2026-12-08 04:53:35 | [TRAIN] step   6900/20000 | loss 0.007548 | lr 3.90e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.04 it/s | elapsed 0:20:09 | eta 0:38:16 | gpu_mem 5.22GB
+2026-12-08 04:53:55 | [TRAIN] step   7000/20000 | loss 0.007502 | lr 3.87e-04 | grad_norm 0.007 | mask_frac 0.750 | val_loss 0.007777 |  5.04 it/s | elapsed 0:20:29 | eta 0:38:02 | gpu_mem 5.22GB
+2026-12-08 04:53:56 | [PROGRESS] status improving | train loss -84.1% | log-loss slope -0.037/1k | best val 0.007724 @ 6500 (500 steps ago) | gap +0.000275
+2026-12-08 04:54:13 | [TRAIN] step   7100/20000 | loss 0.007377 | lr 3.83e-04 | grad_norm 0.007 | mask_frac 0.750 |  5.80 it/s | elapsed 0:20:46 | eta 0:37:44 | gpu_mem 5.22GB
+2026-12-08 04:54:29 | [TRAIN] step   7200/20000 | loss 0.007584 | lr 3.80e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:21:03 | eta 0:37:25 | gpu_mem 5.22GB
+2026-12-08 04:54:46 | [TRAIN] step   7300/20000 | loss 0.007380 | lr 3.76e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.04 it/s | elapsed 0:21:19 | eta 0:37:06 | gpu_mem 5.22GB
+2026-12-08 04:55:02 | [TRAIN] step   7400/20000 | loss 0.007510 | lr 3.73e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.04 it/s | elapsed 0:21:36 | eta 0:36:47 | gpu_mem 5.22GB
+2026-12-08 04:55:22 | [TRAIN] step   7500/20000 | loss 0.007368 | lr 3.69e-04 | grad_norm 0.007 | mask_frac 0.750 | val_loss 0.007566 (best) |  5.09 it/s | elapsed 0:21:55 | eta 0:36:33 | gpu_mem 5.22GB
+2026-12-08 04:55:22 | [PROGRESS] status improving | train loss -84.4% | log-loss slope -0.036/1k | best val 0.007566 @ 7500 (0 steps ago) | gap +0.0001982
+2026-12-08 04:55:39 | [TRAIN] step   7600/20000 | loss 0.007342 | lr 3.65e-04 | grad_norm 0.007 | mask_frac 0.750 |  5.86 it/s | elapsed 0:22:12 | eta 0:36:14 | gpu_mem 5.22GB
+2026-12-08 04:55:56 | [TRAIN] step   7700/20000 | loss 0.007330 | lr 3.62e-04 | grad_norm 0.007 | mask_frac 0.750 |  5.79 it/s | elapsed 0:22:30 | eta 0:35:56 | gpu_mem 5.22GB
+2026-12-08 04:56:13 | [TRAIN] step   7800/20000 | loss 0.007399 | lr 3.58e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.01 it/s | elapsed 0:22:46 | eta 0:35:37 | gpu_mem 5.22GB
+2026-12-08 04:56:29 | [TRAIN] step   7900/20000 | loss 0.007294 | lr 3.54e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.03 it/s | elapsed 0:23:03 | eta 0:35:18 | gpu_mem 5.22GB
+2026-12-08 04:56:49 | [TRAIN] step   8000/20000 | loss 0.007302 | lr 3.50e-04 | grad_norm 0.007 | mask_frac 0.750 | val_loss 0.007433 (best) |  5.09 it/s | elapsed 0:23:23 | eta 0:35:04 | gpu_mem 5.22GB
+2026-12-08 04:56:50 | [PROGRESS] status improving | train loss -84.5% | log-loss slope -0.035/1k | best val 0.007433 @ 8000 (0 steps ago) | gap +0.0001312
+2026-12-08 04:56:50 | [CKPT] SSL Model saved at: logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42/step(8000)_MAE_state_custom_2026_12_08_04_10_42.pt
+2026-12-08 04:57:06 | [TRAIN] step   8100/20000 | loss 0.007310 | lr 3.47e-04 | grad_norm 0.007 | mask_frac 0.750 |  5.84 it/s | elapsed 0:23:40 | eta 0:34:46 | gpu_mem 5.22GB
+2026-12-08 04:57:23 | [TRAIN] step   8200/20000 | loss 0.007443 | lr 3.43e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:23:56 | eta 0:34:27 | gpu_mem 5.22GB
+2026-12-08 04:57:39 | [TRAIN] step   8300/20000 | loss 0.007298 | lr 3.39e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.03 it/s | elapsed 0:24:13 | eta 0:34:08 | gpu_mem 5.22GB
+2026-12-08 04:57:56 | [TRAIN] step   8400/20000 | loss 0.007127 | lr 3.35e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.03 it/s | elapsed 0:24:29 | eta 0:33:49 | gpu_mem 5.22GB
+2026-12-08 04:58:17 | [TRAIN] step   8500/20000 | loss 0.007214 | lr 3.31e-04 | grad_norm 0.007 | mask_frac 0.750 | val_loss 0.007343 (best) |  4.85 it/s | elapsed 0:24:50 | eta 0:33:36 | gpu_mem 5.22GB
+2026-12-08 04:58:17 | [PROGRESS] status improving | train loss -84.7% | log-loss slope -0.029/1k | best val 0.007343 @ 8500 (0 steps ago) | gap +0.0001285
+2026-12-08 04:58:34 | [TRAIN] step   8600/20000 | loss 0.007258 | lr 3.27e-04 | grad_norm 0.007 | mask_frac 0.750 |  5.87 it/s | elapsed 0:25:07 | eta 0:33:18 | gpu_mem 5.22GB
+2026-12-08 04:58:50 | [TRAIN] step   8700/20000 | loss 0.007215 | lr 3.23e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.02 it/s | elapsed 0:25:24 | eta 0:32:59 | gpu_mem 5.22GB
+2026-12-08 04:59:07 | [TRAIN] step   8800/20000 | loss 0.007124 | lr 3.19e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.02 it/s | elapsed 0:25:40 | eta 0:32:40 | gpu_mem 5.22GB
+2026-12-08 04:59:23 | [TRAIN] step   8900/20000 | loss 0.007149 | lr 3.15e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.02 it/s | elapsed 0:25:57 | eta 0:32:22 | gpu_mem 5.22GB
+2026-12-08 04:59:43 | [TRAIN] step   9000/20000 | loss 0.007193 | lr 3.11e-04 | grad_norm 0.007 | mask_frac 0.750 | val_loss 0.007294 (best) |  5.00 it/s | elapsed 0:26:17 | eta 0:32:07 | gpu_mem 5.22GB
+2026-12-08 04:59:44 | [PROGRESS] status improving | train loss -84.9% | log-loss slope -0.025/1k | best val 0.007294 @ 9000 (0 steps ago) | gap +0.0001014
+2026-12-08 05:00:00 | [TRAIN] step   9100/20000 | loss 0.007132 | lr 3.07e-04 | grad_norm 0.007 | mask_frac 0.750 |  5.88 it/s | elapsed 0:26:34 | eta 0:31:49 | gpu_mem 5.22GB
+2026-12-08 05:00:17 | [TRAIN] step   9200/20000 | loss 0.007194 | lr 3.03e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.04 it/s | elapsed 0:26:50 | eta 0:31:31 | gpu_mem 5.22GB
+2026-12-08 05:00:34 | [TRAIN] step   9300/20000 | loss 0.007021 | lr 2.99e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.04 it/s | elapsed 0:27:07 | eta 0:31:12 | gpu_mem 5.22GB
+2026-12-08 05:00:51 | [TRAIN] step   9400/20000 | loss 0.007173 | lr 2.95e-04 | grad_norm 0.007 | mask_frac 0.750 |  5.86 it/s | elapsed 0:27:24 | eta 0:30:54 | gpu_mem 5.22GB
+2026-12-08 05:01:10 | [TRAIN] step   9500/20000 | loss 0.007022 | lr 2.91e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.007157 (best) |  5.04 it/s | elapsed 0:27:44 | eta 0:30:39 | gpu_mem 5.22GB
+2026-12-08 05:01:11 | [PROGRESS] status improving | train loss -85.0% | log-loss slope -0.024/1k | best val 0.007157 @ 9500 (0 steps ago) | gap +0.0001351
+2026-12-08 05:01:27 | [TRAIN] step   9600/20000 | loss 0.007004 | lr 2.87e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.89 it/s | elapsed 0:28:01 | eta 0:30:21 | gpu_mem 5.22GB
+2026-12-08 05:01:44 | [TRAIN] step   9700/20000 | loss 0.007039 | lr 2.83e-04 | grad_norm 0.008 | mask_frac 0.750 |  6.04 it/s | elapsed 0:28:17 | eta 0:30:02 | gpu_mem 5.22GB
+2026-12-08 05:02:01 | [TRAIN] step   9800/20000 | loss 0.007067 | lr 2.79e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.05 it/s | elapsed 0:28:34 | eta 0:29:44 | gpu_mem 5.22GB
+2026-12-08 05:02:17 | [TRAIN] step   9900/20000 | loss 0.006884 | lr 2.75e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.04 it/s | elapsed 0:28:51 | eta 0:29:26 | gpu_mem 5.22GB
+2026-12-08 05:02:37 | [TRAIN] step  10000/20000 | loss 0.006884 | lr 2.71e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.007028 (best) |  5.03 it/s | elapsed 0:29:10 | eta 0:29:10 | gpu_mem 5.22GB
+2026-12-08 05:02:37 | [PROGRESS] status improving | train loss -85.3% | log-loss slope -0.025/1k | best val 0.007028 @ 10000 (0 steps ago) | gap +0.0001436
+2026-12-08 05:02:38 | [CKPT] SSL Model saved at: logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42/step(10000)_MAE_state_custom_2026_12_08_04_10_42.pt
+2026-12-08 05:02:54 | [TRAIN] step  10100/20000 | loss 0.006956 | lr 2.67e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.86 it/s | elapsed 0:29:28 | eta 0:28:53 | gpu_mem 5.22GB
+2026-12-08 05:03:11 | [TRAIN] step  10200/20000 | loss 0.006876 | lr 2.62e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.82 it/s | elapsed 0:29:45 | eta 0:28:35 | gpu_mem 5.22GB
+2026-12-08 05:03:28 | [TRAIN] step  10300/20000 | loss 0.006854 | lr 2.58e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.04 it/s | elapsed 0:30:01 | eta 0:28:16 | gpu_mem 5.22GB
+2026-12-08 05:03:44 | [TRAIN] step  10400/20000 | loss 0.006887 | lr 2.54e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.03 it/s | elapsed 0:30:18 | eta 0:27:58 | gpu_mem 5.22GB
+2026-12-08 05:04:04 | [TRAIN] step  10500/20000 | loss 0.006809 | lr 2.50e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.006993 (best) |  5.02 it/s | elapsed 0:30:38 | eta 0:27:43 | gpu_mem 5.22GB
+2026-12-08 05:04:05 | [PROGRESS] status improving | train loss -85.5% | log-loss slope -0.028/1k | best val 0.006993 @ 10500 (0 steps ago) | gap +0.0001836
+2026-12-08 05:04:22 | [TRAIN] step  10600/20000 | loss 0.006843 | lr 2.46e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.79 it/s | elapsed 0:30:55 | eta 0:27:25 | gpu_mem 5.22GB
+2026-12-08 05:04:38 | [TRAIN] step  10700/20000 | loss 0.006836 | lr 2.42e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.04 it/s | elapsed 0:31:12 | eta 0:27:07 | gpu_mem 5.22GB
+2026-12-08 05:04:55 | [TRAIN] step  10800/20000 | loss 0.006845 | lr 2.38e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.05 it/s | elapsed 0:31:28 | eta 0:26:48 | gpu_mem 5.22GB
+2026-12-08 05:05:11 | [TRAIN] step  10900/20000 | loss 0.006832 | lr 2.33e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.04 it/s | elapsed 0:31:45 | eta 0:26:30 | gpu_mem 5.22GB
+2026-12-08 05:05:32 | [TRAIN] step  11000/20000 | loss 0.006742 | lr 2.29e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.006917 (best) |  4.90 it/s | elapsed 0:32:05 | eta 0:26:15 | gpu_mem 5.22GB
+2026-12-08 05:05:32 | [PROGRESS] status improving | train loss -85.6% | log-loss slope -0.026/1k | best val 0.006917 @ 11000 (0 steps ago) | gap +0.0001753
+2026-12-08 05:05:49 | [TRAIN] step  11100/20000 | loss 0.006770 | lr 2.25e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.87 it/s | elapsed 0:32:22 | eta 0:25:57 | gpu_mem 5.22GB
+2026-12-08 05:06:05 | [TRAIN] step  11200/20000 | loss 0.006790 | lr 2.21e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.04 it/s | elapsed 0:32:39 | eta 0:25:39 | gpu_mem 5.22GB
+2026-12-08 05:06:22 | [TRAIN] step  11300/20000 | loss 0.006796 | lr 2.17e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.06 it/s | elapsed 0:32:55 | eta 0:25:21 | gpu_mem 5.22GB
+2026-12-08 05:06:38 | [TRAIN] step  11400/20000 | loss 0.006769 | lr 2.13e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.06 it/s | elapsed 0:33:12 | eta 0:25:02 | gpu_mem 5.22GB
+2026-12-08 05:06:58 | [TRAIN] step  11500/20000 | loss 0.006707 | lr 2.09e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.006836 (best) |  5.11 it/s | elapsed 0:33:31 | eta 0:24:46 | gpu_mem 5.22GB
+2026-12-08 05:06:58 | [PROGRESS] status improving | train loss -85.7% | log-loss slope -0.025/1k | best val 0.006836 @ 11500 (0 steps ago) | gap +0.0001286
+2026-12-08 05:07:15 | [TRAIN] step  11600/20000 | loss 0.006807 | lr 2.05e-04 | grad_norm 0.008 | mask_frac 0.750 |  5.88 it/s | elapsed 0:33:48 | eta 0:24:29 | gpu_mem 5.22GB
+2026-12-08 05:07:31 | [TRAIN] step  11700/20000 | loss 0.006743 | lr 2.01e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.05 it/s | elapsed 0:34:05 | eta 0:24:10 | gpu_mem 5.22GB
+2026-12-08 05:07:48 | [TRAIN] step  11800/20000 | loss 0.006706 | lr 1.97e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.06 it/s | elapsed 0:34:21 | eta 0:23:52 | gpu_mem 5.22GB
+2026-12-08 05:08:05 | [TRAIN] step  11900/20000 | loss 0.006689 | lr 1.93e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.87 it/s | elapsed 0:34:38 | eta 0:23:35 | gpu_mem 5.22GB
+2026-12-08 05:08:25 | [TRAIN] step  12000/20000 | loss 0.006768 | lr 1.89e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.006746 (best) |  4.97 it/s | elapsed 0:34:58 | eta 0:23:19 | gpu_mem 5.22GB
+2026-12-08 05:08:26 | [PROGRESS] status improving | train loss -85.8% | log-loss slope -0.021/1k | best val 0.006746 @ 12000 (0 steps ago) | gap -2.24e-05
+2026-12-08 05:08:26 | [CKPT] SSL Model saved at: logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42/step(12000)_MAE_state_custom_2026_12_08_04_10_42.pt
+2026-12-08 05:08:42 | [TRAIN] step  12100/20000 | loss 0.006599 | lr 1.85e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.85 it/s | elapsed 0:35:16 | eta 0:23:01 | gpu_mem 5.22GB
+2026-12-08 05:08:59 | [TRAIN] step  12200/20000 | loss 0.006699 | lr 1.81e-04 | grad_norm 0.007 | mask_frac 0.750 |  6.03 it/s | elapsed 0:35:32 | eta 0:22:43 | gpu_mem 5.22GB
+2026-12-08 05:09:15 | [TRAIN] step  12300/20000 | loss 0.006585 | lr 1.77e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.01 it/s | elapsed 0:35:49 | eta 0:22:25 | gpu_mem 5.22GB
+2026-12-08 05:09:32 | [TRAIN] step  12400/20000 | loss 0.006718 | lr 1.73e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.04 it/s | elapsed 0:36:05 | eta 0:22:07 | gpu_mem 5.22GB
+2026-12-08 05:09:52 | [TRAIN] step  12500/20000 | loss 0.006617 | lr 1.69e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.006705 (best) |  5.02 it/s | elapsed 0:36:25 | eta 0:21:51 | gpu_mem 5.22GB
+2026-12-08 05:09:52 | [PROGRESS] status improving | train loss -86.0% | log-loss slope -0.019/1k | best val 0.006705 @ 12500 (0 steps ago) | gap +8.78e-05
+2026-12-08 05:10:09 | [TRAIN] step  12600/20000 | loss 0.006613 | lr 1.65e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.87 it/s | elapsed 0:36:42 | eta 0:21:33 | gpu_mem 5.22GB
+2026-12-08 05:10:26 | [TRAIN] step  12700/20000 | loss 0.006608 | lr 1.61e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.84 it/s | elapsed 0:36:59 | eta 0:21:15 | gpu_mem 5.22GB
+2026-12-08 05:10:42 | [TRAIN] step  12800/20000 | loss 0.006630 | lr 1.57e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.08 it/s | elapsed 0:37:16 | eta 0:20:57 | gpu_mem 5.22GB
+2026-12-08 05:10:59 | [TRAIN] step  12900/20000 | loss 0.006594 | lr 1.53e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.07 it/s | elapsed 0:37:32 | eta 0:20:39 | gpu_mem 5.22GB
+2026-12-08 05:11:19 | [TRAIN] step  13000/20000 | loss 0.006600 | lr 1.50e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.006708 |  5.04 it/s | elapsed 0:37:52 | eta 0:20:23 | gpu_mem 5.22GB
+2026-12-08 05:11:19 | [PROGRESS] status improving | train loss -86.1% | log-loss slope -0.017/1k | best val 0.006705 @ 12500 (500 steps ago) | gap +0.000108
+2026-12-08 05:11:36 | [TRAIN] step  13100/20000 | loss 0.006585 | lr 1.46e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.89 it/s | elapsed 0:38:09 | eta 0:20:05 | gpu_mem 5.22GB
+2026-12-08 05:11:52 | [TRAIN] step  13200/20000 | loss 0.006503 | lr 1.42e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.05 it/s | elapsed 0:38:26 | eta 0:19:48 | gpu_mem 5.22GB
+2026-12-08 05:12:09 | [TRAIN] step  13300/20000 | loss 0.006570 | lr 1.38e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.05 it/s | elapsed 0:38:42 | eta 0:19:30 | gpu_mem 5.22GB
+2026-12-08 05:12:25 | [TRAIN] step  13400/20000 | loss 0.006553 | lr 1.35e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.05 it/s | elapsed 0:38:59 | eta 0:19:12 | gpu_mem 5.22GB
+2026-12-08 05:12:45 | [TRAIN] step  13500/20000 | loss 0.006488 | lr 1.31e-04 | grad_norm 0.006 | mask_frac 0.750 | val_loss 0.006581 (best) |  5.02 it/s | elapsed 0:39:19 | eta 0:18:55 | gpu_mem 5.22GB
+2026-12-08 05:12:46 | [PROGRESS] status improving | train loss -86.2% | log-loss slope -0.016/1k | best val 0.006581 @ 13500 (0 steps ago) | gap +9.28e-05
+2026-12-08 05:13:03 | [TRAIN] step  13600/20000 | loss 0.006481 | lr 1.27e-04 | grad_norm 0.006 | mask_frac 0.750 |  5.67 it/s | elapsed 0:39:36 | eta 0:18:38 | gpu_mem 5.22GB
+2026-12-08 05:13:19 | [TRAIN] step  13700/20000 | loss 0.006501 | lr 1.24e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.05 it/s | elapsed 0:39:53 | eta 0:18:20 | gpu_mem 5.22GB
+2026-12-08 05:13:36 | [TRAIN] step  13800/20000 | loss 0.006524 | lr 1.20e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.03 it/s | elapsed 0:40:09 | eta 0:18:02 | gpu_mem 5.22GB
+2026-12-08 05:13:53 | [TRAIN] step  13900/20000 | loss 0.006516 | lr 1.17e-04 | grad_norm 0.006 | mask_frac 0.750 |  6.01 it/s | elapsed 0:40:26 | eta 0:17:44 | gpu_mem 5.22GB

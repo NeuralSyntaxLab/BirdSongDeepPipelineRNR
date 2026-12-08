@@ -1,0 +1,23 @@
+{
+  "last_step": 13900,
+  "total_steps": 20000,
+  "steps_done_pct": 69.5,
+  "train_loss_first": 0.04744289968162775,
+  "train_loss_last": 0.006515519167296588,
+  "train_loss_smoothed": 0.006510310356970876,
+  "train_loss_reduction_pct": 86.28,
+  "train_loss_slope_per_1k": -0.0162,
+  "step_to_90pct_improvement": 3300,
+  "val_loss_last": 0.0065812123149283745,
+  "best_val_loss": 0.0065812123149283745,
+  "best_val_step": 13500,
+  "steps_since_best_val": 0,
+  "val_improvement_last_pct": 5.89,
+  "generalization_gap": 9.280365441223168e-05,
+  "best_metric": "val_loss",
+  "best_metric_value": 0.0065812123149283745,
+  "best_metric_step": 13500,
+  "grad_norm_last": 0.0057980190310627224,
+  "mask_frac_last": 0.750017808675766,
+  "status": "improving"
+}
