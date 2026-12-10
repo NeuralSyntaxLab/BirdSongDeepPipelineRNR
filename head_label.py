@@ -5,7 +5,8 @@ Two stages, one command:
          (mean of the frame embeddings over each segment, same preprocessing and windowing as embed.py), fit a
          logistic-regression head (L2-normalised, standardised embeddings), score it on held-out songs, and save it to
          <run-dir>/heads/<bird>/ (or --head):
-           head.npz      W (C, D), b (C,), mu (D,), sd (D,), classes
+           head.npz      W (C, D), b (C,), mu (D,), sd (D,), classes; cent (K, D), cent_classes, nov_idx, nov_sim
+                         (open-set rejection: syllable-class centroids and the calibration similarities to them)
            head.json     encoder checkpoint, features, windowing, segmentation, label type, classes, training songs
            metrics.json  held-out accuracy / macro-F1 on the annotated segments, and end-to-end accuracy on the
                          energy-detected segments of the held-out songs (the way labelling sees them)
@@ -26,8 +27,18 @@ Two stages, one command:
          Without --annotations the head is found by bird name in <run-dir>/heads/<bird>/ (only --head when it is
          given); a head trained for another bird is refused unless --allow-other-bird. Labelling always
          uses the head's own encoder checkpoint, features, windowing and segmentation settings.
-         Segments whose confidence is below --min-confidence get --unknown-label (999) or are dropped. Segments the
-         head calls background are dropped (--background-segments keep: written with the background label).
+         Open-set rejection (new syllable types, --novelty-quantile, 0 = off): a segment the head does not call
+         background is compared (cosine, in the head's standardised L2-normalised space) with the centroid of every
+         syllable class; if its similarity to the nearest one is below the --novelty-quantile quantile of that
+         class's calibration similarities (the energy-detected segments of the annotated songs mostly covered by
+         that label, so the thresholds match the segments labelling sees), it is a type the head never saw and is labelled --novelty-prefix (0) + the
+         nearest label: near 2 -> "02", near 5 -> "05" (written as strings, so the lab's integer readers would take
+         "02" for 2: relabel them before training on the file). Held-out scores: novel_frac_known (known syllables
+         called new) and novel_frac_unseen_label (segments of labels the head never learnt, called new), both on the
+         held-out songs' detected segments.
+         Otherwise, segments whose confidence is below --min-confidence get --unknown-label (999) or are dropped.
+         Segments the head calls background are dropped (--background-segments keep: written with the background
+         label).
 
 Examples:
   python head_label.py --run-dir logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42 --bird RO \\
@@ -59,7 +70,13 @@ if str(REPO) not in sys.path:
 from visualization_tools.embedding_explorer import (DATE_RE, _as_label_type, argv_for, date_filter, is_hidden,
                                                      read_annotations, song_date)
 
-SEG_DEFAULTS = dict(band_hz=[1000.0, 10000.0], alpha=0.3, min_dur_ms=8.0, min_gap_ms=4.0)
+# energy segmentation of a new head: loudness = mean of the 6 loudest bins of 1-10 kHz per frame (a tonal syllable is
+# not diluted by the empty bins around its harmonics), hysteresis 0.5 / 0.35. On 60 annotated RO songs this cut 93 % of
+# the syllables into exactly one segment, against 26 % for the old band mean at alpha 0.3 (LEGACY_SEG, still used by
+# heads trained before, whose head.json has no 'envelope').
+SEG_DEFAULTS = dict(band_hz=[1000.0, 10000.0], alpha=0.5, alpha_low=0.35, envelope='topk', topk=6, min_dur_ms=8.0,
+                    min_gap_ms=4.0)
+LEGACY_SEG = dict(envelope='mean', alpha_low=None)
 IGNORE_LABEL_ABOVE = 996  # data/birdsong_datasets.py: integer labels above it (997-999) are ignored in training
 EXCLUDED_DIRS = ('no_song',)  # folders (below the day folder) whose wavs are not songs
 
@@ -194,9 +211,51 @@ class SegmentHead:
     def __init__(self, classes, label_type, mu, sd, W, b):
         self.classes, self.label_type = [str(c) for c in classes], label_type
         self.mu, self.sd, self.W, self.b = (np.asarray(v, np.float32) for v in (mu, sd, W, b))
+        self.cent, self.cent_classes, self.nov_idx, self.nov_sim = None, [], None, None  # open-set (fit_novelty)
 
     def _prep(self, X):
         return (l2n(np.asarray(X, np.float32)) - self.mu) / self.sd
+
+    # open-set rejection: a segment far from every class centroid is a new type, labelled as its nearest class with
+    # a prefix (see label_songs). Space: the head's standardised features, L2-normalised; similarity = cosine.
+    def unit(self, X):
+        return l2n(self._prep(X))
+
+    def fit_novelty(self, X, y, Xd=None, yd=None, exclude=()):
+        """Centroids of the syllable classes (background excluded) from the annotated segments X, y, and the cosine
+        similarity of every calibration segment to its own class centroid; the rejection thresholds are quantiles of
+        these, chosen when labelling. Calibration segments Xd, yd: the energy-detected segments of the annotated
+        songs with the annotated label covering most of them, i.e. what labelling sees (detected boundaries split
+        and merge syllables, so they sit further from the centroids than the annotated ones); default X, y."""
+        y = np.asarray(y).astype(str)
+        if Xd is None or not len(Xd):
+            Xd, yd = X, y
+        yd = np.asarray(yd).astype(str)
+        ex = set(map(str, exclude))
+        self.cent_classes = [c for c in self.classes if c not in ex and (y == c).any() and (yd == c).any()]
+        if not self.cent_classes:
+            self.cent = None
+            return
+        Z = self.unit(X)
+        self.cent = l2n(np.stack([Z[y == c].mean(0) for c in self.cent_classes])).astype(np.float32)
+        idx = {c: i for i, c in enumerate(self.cent_classes)}
+        m = np.isin(yd, self.cent_classes)
+        self.nov_idx = np.array([idx[c] for c in yd[m]], dtype=np.int64)
+        self.nov_sim = (self.unit(Xd[m]) * self.cent[self.nov_idx]).sum(1).astype(np.float32)
+
+    @property
+    def has_novelty(self):
+        return self.cent is not None
+
+    def novelty_thresholds(self, q):
+        """(K,) per class: the q quantile of its training segments' similarity to its centroid."""
+        return np.array([np.quantile(self.nov_sim[self.nov_idx == k], q) for k in range(len(self.cent_classes))])
+
+    def nearest(self, X):
+        """(index into cent_classes, cosine similarity) of each segment's nearest class centroid."""
+        S = self.unit(X) @ self.cent.T
+        k = S.argmax(1)
+        return k, S[np.arange(len(k)), k]
 
     def predict_proba(self, X):
         z = self._prep(X) @ self.W.T + self.b
@@ -225,7 +284,10 @@ class SegmentHead:
         """Writes head.npz and head.json into d (a fresh folder: see install_head)."""
         d = Path(d)
         d.mkdir(parents=True, exist_ok=True)
-        np.savez(d / 'head.npz', W=self.W, b=self.b, mu=self.mu, sd=self.sd, classes=np.array(self.classes, dtype=str))
+        nov = (dict(cent=self.cent, cent_classes=np.array(self.cent_classes, dtype=str), nov_idx=self.nov_idx,
+                    nov_sim=self.nov_sim) if self.has_novelty else {})
+        np.savez(d / 'head.npz', W=self.W, b=self.b, mu=self.mu, sd=self.sd, classes=np.array(self.classes, dtype=str),
+                 **nov)
         json.dump(meta, open(d / 'head.json', 'w'), indent=2, default=str)
 
     @classmethod
@@ -233,8 +295,11 @@ class SegmentHead:
         d = Path(d)
         meta = json.load(open(d / 'head.json'))
         z = np.load(d / 'head.npz')
-        return cls([str(c) for c in z['classes']], meta.get('label_type', 'str'), z['mu'], z['sd'], z['W'],
-                   z['b']), meta
+        head = cls([str(c) for c in z['classes']], meta.get('label_type', 'str'), z['mu'], z['sd'], z['W'], z['b'])
+        if 'cent' in z.files:  # heads trained before open-set rejection have no centroids
+            head.cent, head.cent_classes = z['cent'], [str(c) for c in z['cent_classes']]
+            head.nov_idx, head.nov_sim = z['nov_idx'], z['nov_sim']
+        return head, meta
 
 
 # ======================================================================================================================
@@ -324,16 +389,22 @@ def pool(h, ranges):
 
 
 def seg_params(a, meta=None):
-    """Segmentation settings: the command line's, else the head's (labelling), else zero_shot's defaults."""
-    base = dict(SEG_DEFAULTS, **((meta or {}).get('segmentation') or {}))
-    return {k: (list(getattr(a, k)) if k == 'band_hz' else getattr(a, k)) if getattr(a, k, None) is not None
-            else base[k] for k in SEG_DEFAULTS}
+    """Segmentation settings: the command line's, else the head's (labelling), else SEG_DEFAULTS (a head saved before
+    the top-k envelope keeps the band mean and no hysteresis)."""
+    saved = (meta or {}).get('segmentation') or {}
+    base = {**SEG_DEFAULTS, **(LEGACY_SEG if saved and 'envelope' not in saved else {}), **saved}
+    sp = {k: (list(getattr(a, k)) if k == 'band_hz' else getattr(a, k)) if getattr(a, k, None) is not None
+          else base[k] for k in SEG_DEFAULTS}
+    if getattr(a, 'no_hysteresis', False):
+        sp['alpha_low'] = None
+    return sp
 
 
 def detect(E, s, sp):
     from zero_shot_label import energy_segments
     return energy_segments(s, E.sr, E.n_fft, E.frame_s, tuple(sp['band_hz']), sp['alpha'], min_dur_ms=sp['min_dur_ms'],
-                           min_gap_ms=sp['min_gap_ms'])
+                           min_gap_ms=sp['min_gap_ms'], envelope=sp['envelope'], topk=sp['topk'],
+                           alpha_low=sp['alpha_low'])
 
 
 def background_mask(E, s, gold, T, a):
@@ -343,7 +414,7 @@ def background_mask(E, s, gold, T, a):
     ann = np.zeros(T, bool)
     for f0, f1, *_ in gold:
         ann[f0:f1] = True
-    return bg_mask(s, ann, E.sr, E.n_fft, E.frame_s, a.bg_min_hz, a.bg_alpha, a.bg_margin_ms)
+    return bg_mask(s, ann, E.sr, E.n_fft, E.frame_s, a.bg_min_hz, a.bg_alpha, a.bg_margin_ms, a.bg_envelope, a.topk_bg)
 
 
 def cut_chunks(mask, lengths, rng):
@@ -415,6 +486,7 @@ def train_head(a) -> Path:
     sp = seg_params(a)
     X, y, song_of, ev = [], [], [], []  # ev: per test song (gold frame labels, detected ranges, their embeddings)
     syl_len = []  # frame lengths of the annotated segments: the background pieces get the same lengths
+    Xd, yd, dsong_of = [], [], []  # detected segments with their majority annotated label (open-set calibration)
     for n, (i, h, s) in enumerate(iter_songs(E, [wavs[f[0]] for f in found], a.num_workers, a.batch_windows), 1):
         T = h.shape[0]
         gold = gold_frames(found[i][3], E.frame_s, T)
@@ -430,18 +502,26 @@ def train_head(a) -> Path:
                 X.append(pool(h, ch))
                 y += [bg_lab] * len(ch)
                 song_of += [i] * len(ch)
+        gl = np.full(T, '', dtype=object)
+        for f0, f1, lab, *_ in gold:
+            gl[f0:f1] = lab
+        segs = detect(E, s, sp)
+        Hd = pool(h, segs) if segs else np.zeros((0, h.shape[1]), np.float32)
+        # detected segments mostly covered by one annotated label: the open-set calibration set
+        for (f0, f1), hd in zip(segs, Hd):
+            v = [l for l in gl[f0:f1] if l]
+            if len(v) * 2 >= f1 - f0:
+                Xd.append(hd), yd.append(Counter(v).most_common(1)[0][0]), dsong_of.append(i)
         if is_test[i]:
-            gl = np.full(T, '', dtype=object)
-            for f0, f1, lab, *_ in gold:
-                gl[f0:f1] = lab
-            segs = detect(E, s, sp)
-            ev.append(dict(gl=gl, segs=segs, X=pool(h, segs)))
+            ev.append(dict(gl=gl, segs=segs, X=Hd))
         if n % 25 == 0 or n == len(found):
             el = time.time() - t0
             print(f'{n}/{len(found)} songs embedded, {len(y)} segments | {el / 60:.1f} min', flush=True)
     if not X:
         raise SystemExit('no usable annotated segment (all labels ignored or excluded?)')
     X, y, song_of = np.concatenate(X), np.asarray(y, dtype=object), np.asarray(song_of)
+    Xd = np.stack(Xd) if Xd else np.zeros((0, X.shape[1]), np.float32)
+    yd, dtest = np.asarray(yd, dtype=object).astype(str), is_test[np.asarray(dsong_of, dtype=np.int64)]
     n_bg_found = int((y == bg_lab).sum()) if bg else 0
     if bg:
         is_bg = y == bg_lab
@@ -480,6 +560,21 @@ def train_head(a) -> Path:
         metrics.update(_scores(y[te].astype(str), yp.astype(str)), n_train_segments=int(tr.sum()),
                        n_test_segments=int(te.sum()), n_test_unseen_label=int((test_mask & ~te).sum()),
                        n_train_songs=int((~is_test).sum()), n_test_songs=int(n_test))
+        # open-set rejection on the held-out songs' detected segments (as labelling sees them): known syllables
+        # wrongly called new, and segments of labels the head never learnt (left out by --min-count) rightly called new
+        nov_ex = {bg_lab} if bg else set()
+        head.fit_novelty(X[tr], y[tr], Xd[~dtest], yd[~dtest], exclude=nov_ex)
+        if head.has_novelty and a.novelty_quantile:
+            thr = head.novelty_thresholds(a.novelty_quantile)
+            known = dtest & np.isin(yd, head.cent_classes)
+            unseen = dtest & ~np.isin(yd, head.classes) & ~np.array([ignored(l) for l in yd], bool)
+            for name, m in (('novel_frac_known', known), ('novel_frac_unseen_label', unseen)):
+                if m.any():
+                    k, s = head.nearest(Xd[m])
+                    metrics[name] = float(np.mean(s < thr[k]))
+                else:
+                    metrics[name] = None
+            metrics['n_novel_unseen_label_segments'] = int(unseen.sum())
         rep = skm.classification_report(y[te].astype(str), yp.astype(str), output_dict=True, zero_division=0)
         per_class = pd.DataFrame([dict(label=k, **v) for k, v in rep.items() if isinstance(v, dict)])
         # end to end on the held-out songs: energy-detected segments, true label = majority of the frames covered
@@ -518,9 +613,10 @@ def train_head(a) -> Path:
     if not n_test or not a.no_refit:
         allm = np.isin(y, list(kept_classes(np.ones(len(y), bool))))
         head = SegmentHead.fit(X[allm], y[allm], label_type, a.C, a.balanced)
+        head.fit_novelty(X[allm], y[allm], Xd, yd, exclude={bg_lab} if bg else set())
         n_fit = int(allm.sum())
     else:
-        n_fit = int(tr.sum())
+        n_fit = int(tr.sum())  # head (and its centroids) fitted on the training songs above
 
     out = head_location(a.run_dir, a.bird, a.head)
     counts = Counter(y[np.isin(y, head.classes)])
@@ -532,8 +628,14 @@ def train_head(a) -> Path:
                 sample_dur=E.cfg.get('sample_dur'), pooling='mean over segment frames', segmentation=sp,
                 label_type=label_type, classes=head.classes,
                 background=(dict(label=bg_lab, min_hz=a.bg_min_hz, alpha=a.bg_alpha, margin_ms=a.bg_margin_ms,
+                                 envelope=a.bg_envelope, topk=a.topk_bg,
                                  max_frac=a.bg_max_frac, n_found=n_bg_found) if bg and bg_lab in head.classes else None),
                 class_counts={c: int(counts[c]) for c in head.classes},
+                novelty=(dict(space='standardised features, L2-normalised; cosine to class centroids',
+                              calibration='energy-detected segments mostly covered by one annotated label',
+                              n_calibration=int(len(head.nov_sim)),
+                              classes=head.cent_classes, eval_quantile=a.novelty_quantile)
+                         if head.has_novelty else None),
                 annotations=[str(Path(p).resolve()) for p in a.annotations], train_dates=a.train_dates,
                 verified_only=a.verified_only, exclude_labels=a.exclude_labels or [],
                 ignored_labels=f'> {IGNORE_LABEL_ABOVE}' if label_type == 'int' else None,
@@ -674,7 +776,16 @@ def label_songs(a, wavs=None, out=None) -> Path:
     if bg_lab is not None:
         print(f'background class {bg_lab}: those segments are {"dropped" if a.background_segments == "drop" else "kept"}',
               flush=True)
-    songs, counts, n_low, n_seg, n_bg = [], Counter(), 0, 0, 0
+    nov = bool(a.novelty_quantile) and head.has_novelty
+    if a.novelty_quantile and not head.has_novelty:
+        print('[WARN] this head has no class centroids (trained before open-set rejection): retrain it with '
+              '--annotations to label new syllable types; continuing without', flush=True)
+    if nov:
+        thr = head.novelty_thresholds(a.novelty_quantile)
+        print(f'open-set rejection: a segment less similar to its nearest class centroid than the '
+              f'{a.novelty_quantile:g} quantile of that class\'s calibration segments is labelled '
+              f'"{a.novelty_prefix}<nearest label>"', flush=True)
+    songs, counts, n_low, n_seg, n_bg, n_new = [], Counter(), 0, 0, 0, 0
     done = set()
     for n, (i, h, s) in enumerate(iter_songs(E, [p for _, p in wavs], a.num_workers, a.batch_windows), 1):
         day, path = wavs[i]
@@ -682,14 +793,19 @@ def label_songs(a, wavs=None, out=None) -> Path:
         segs = detect(E, s, sp)
         out_segs = []
         if segs:
-            P = head.predict_proba(pool(h, segs))
+            H = pool(h, segs)
+            P = head.predict_proba(H)
             conf, k = P.max(1), P.argmax(1)
-            for (f0, f1), c, j in zip(segs, conf, k):
+            kn, sn = head.nearest(H) if nov else (k, conf)
+            for (f0, f1), c, j, jn, s_n in zip(segs, conf, k, kn, sn):
                 lab = head.cast(head.classes[j])
                 if head.classes[j] == bg_lab:
                     n_bg += 1
                     if a.background_segments == 'drop':
                         continue
+                elif nov and s_n < thr[jn]:  # a new type: its nearest class's label with the prefix (2 -> "02")
+                    n_new += 1
+                    lab = f'{a.novelty_prefix}{head.cent_classes[jn]}'
                 elif c < a.min_confidence:
                     n_low += 1
                     if a.low_confidence == 'drop':
@@ -707,7 +823,7 @@ def label_songs(a, wavs=None, out=None) -> Path:
     write_annotation_json(songs, out)
     per_day = Counter(d for d, _, sg in songs for _ in sg)
     print(f'{len(songs)} songs ({len(wavs) - len(done)} unreadable), {n_seg} segments '
-          f'({n_low} below --min-confidence {a.min_confidence}, {a.low_confidence}; '
+          f'({n_new} new types (open-set), {n_low} below --min-confidence {a.min_confidence}, {a.low_confidence}; '
           f'{n_bg} called background, {a.background_segments})\n'
           f'segments per day: {dict(sorted(per_day.items()))}\n'
           f'top labels: {counts.most_common(10)}', flush=True)
@@ -753,6 +869,12 @@ def build_parser():
     g.add_argument('--bg-alpha', type=float, default=0.15,
                    help='"no energy" above --bg-min-hz: below floor + alpha (peak - floor) of that band in the song; '
                         'lower = stricter')
+    g.add_argument('--bg-envelope', choices=['mean', 'topk'], default='mean',
+                   help='"energy above --bg-min-hz": mean of the band\'s bins, or mean of its --bg-topk loudest bins '
+                        '(topk also counts unannotated tonal sounds as loud, so fewer stretches become background; on '
+                        'RO it made the head call only 1 %% of detected non-syllable segments background, against 21 %% '
+                        'with mean, at the same syllable accuracy)')
+    g.add_argument('--bg-topk', dest='topk_bg', type=int, default=6)
     g.add_argument('--bg-margin-ms', type=float, default=10.0,
                    help='background frames are at least this far from annotated or loud frames')
     g.add_argument('--bg-max-frac', type=float, default=1.0,
@@ -763,6 +885,12 @@ def build_parser():
     g.add_argument('--min-confidence', type=float, default=0.0, help='segments below it get --low-confidence')
     g.add_argument('--low-confidence', choices=['unknown', 'drop'], default='unknown')
     g.add_argument('--unknown-label', default='999', help='label of low-confidence segments')
+    g.add_argument('--novelty-quantile', type=float, default=0.02,
+                   help='open-set rejection: a syllable segment whose cosine similarity to its nearest class centroid '
+                        'is below this quantile of that class\'s calibration similarities (detected segments of the annotated songs) is a new type, labelled '
+                        '--novelty-prefix + the nearest label (2 -> "02"). Higher = more segments called new; 0 = off. '
+                        'Read at labelling time (no retraining needed); at training only for the held-out scores')
+    g.add_argument('--novelty-prefix', default='0', help='prefix of the new-type labels')
     g.add_argument('--skip-empty', action='store_true', help='leave out songs without any detected segment')
     g.add_argument('--background-segments', choices=['drop', 'keep'], default='drop',
                    help='segments the head calls background: left out, or written with the background label')
@@ -771,6 +899,12 @@ def build_parser():
     g = p.add_argument_group('energy segmentation (default: the head\'s; zero_shot_label.py\'s for a new head)')
     g.add_argument('--band-hz', type=float, nargs=2, default=None)
     g.add_argument('--alpha', type=float, default=None, help='threshold between noise floor (0) and peak (1)')
+    g.add_argument('--alpha-low', type=float, default=None,
+                   help='hysteresis: a segment continues while the envelope stays above this threshold')
+    g.add_argument('--no-hysteresis', action='store_true', help='no hysteresis (alpha_low off)')
+    g.add_argument('--envelope', choices=['mean', 'topk'], default=None,
+                   help="loudness per frame: mean of all the band's bins (old heads), or mean of its --topk loudest")
+    g.add_argument('--topk', type=int, default=None)
     g.add_argument('--min-dur-ms', type=float, default=None)
     g.add_argument('--min-gap-ms', type=float, default=None)
     g = p.add_argument_group('misc')

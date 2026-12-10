@@ -27,7 +27,7 @@ DEVICES = ['auto', 'cpu', 'mps', 'cuda']
 WIDGET_KEYS = {'run_dir', 'checkpoint', 'bird', 'data_dir', 'dates', 'output', 'overwrite', 'head', 'annotations',
                'train_dates', 'exclude_labels', 'max_train_songs', 'train_only', 'min_confidence', 'low_confidence',
                'max_songs', 'device', 'verified_only', 'features', 'unknown_label', 'skip_empty',
-               'no_background'}
+               'no_background', 'novelty_quantile'}
 
 
 def config_to_argv(cfg) -> list:
@@ -59,7 +59,8 @@ class App:
         self.v = dict(run_dir=V(), checkpoint=V(), data_dir=V(), bird=V(), head=V(), train_dates=V(),
                       exclude_labels=V(), range=V(), min_confidence=V(value='0.0'), low_confidence=V(value='unknown'),
                       max_train_songs=V(value='400'), max_songs=V(), device=V(value='auto'), output=V(),
-                      features=V(value='encoder'), unknown_label=V(value='999'))
+                      features=V(value='encoder'), unknown_label=V(value='999'),
+                      novelty_quantile=V(value='0.02'))
         self.train_only, self.overwrite = tk.BooleanVar(), tk.BooleanVar()
         self.verified_only, self.skip_empty = tk.BooleanVar(), tk.BooleanVar()
         self.background = tk.BooleanVar(value=True)
@@ -146,6 +147,8 @@ class App:
                                                                                                     padx=(0, 10))
         ttk.Label(of, text='Unknown label').pack(side='left')
         ttk.Entry(of, textvariable=self.v['unknown_label'], width=6).pack(side='left', padx=(2, 10))
+        ttk.Label(of, text='New-type quantile (0 = off)').pack(side='left')
+        ttk.Entry(of, textvariable=self.v['novelty_quantile'], width=5).pack(side='left', padx=(2, 10))
         ttk.Checkbutton(of, text='Skip songs without segments', variable=self.skip_empty).pack(side='left',
                                                                                               padx=(0, 10))
         ttk.Checkbutton(of, text='Background class (training)', variable=self.background).pack(side='left')
@@ -328,7 +331,8 @@ class App:
                     device=None if g['device'] in ('', 'auto') else g['device'],
                     verified_only=bool(self.verified_only.get()), features=g['features'] or None,
                     unknown_label=g['unknown_label'] or None, skip_empty=bool(self.skip_empty.get()),
-                    no_background=not self.background.get())
+                    no_background=not self.background.get(),
+                    novelty_quantile=num(g['novelty_quantile'], float))
 
     def to_argv(self) -> list:
         return config_to_argv(self.to_config())
@@ -337,6 +341,7 @@ class App:
         self.extra = {k: v for k, v in cfg.items() if k not in WIDGET_KEYS and not k.startswith('_') and k != 'config'}
         self.v['features'].set(cfg.get('features') or 'encoder')
         self.v['unknown_label'].set('999' if cfg.get('unknown_label') is None else str(cfg['unknown_label']))
+        self.v['novelty_quantile'].set('0.02' if cfg.get('novelty_quantile') is None else str(cfg['novelty_quantile']))
         self.verified_only.set(bool(cfg.get('verified_only'))), self.skip_empty.set(bool(cfg.get('skip_empty')))
         self.background.set(not cfg.get('no_background'))
         for k in ('run_dir', 'checkpoint', 'data_dir', 'bird', 'head', 'output', 'low_confidence'):

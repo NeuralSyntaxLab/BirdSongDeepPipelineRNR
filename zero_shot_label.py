@@ -56,6 +56,7 @@ from torchaudio.transforms import Spectrogram, AmplitudeToDB
 
 from csv_to_annotation_json import DATE
 from data.birdsong_datasets import minmax_normalize
+from data.silence import ENVELOPES, band_envelope
 from data.windowing import encode_windows, window_frames, window_info
 from embed import load_encoder, add_window_args, out_tag
 
@@ -65,17 +66,24 @@ NOISE, SILENCE = -1, -2  # DBSCAN outlier / annotated syllable not covered by an
 # ----------------------------------------------------------------------------------------------- segmentation
 
 def energy_segments(spec, sr, n_fft, frame_s, band_hz=(1000, 10000), alpha=0.3, smooth_ms=4.0,
-                    min_dur_ms=8.0, min_gap_ms=4.0):
-    """spec: (T, F) normalised dB spectrogram without DC. Returns [(f0, f1)] frame ranges, f1 exclusive."""
+                    min_dur_ms=8.0, min_gap_ms=4.0, envelope='mean', topk=6, alpha_low=None):
+    """spec: (T, F) normalised dB spectrogram without DC. Returns [(f0, f1)] frame ranges, f1 exclusive.
+    The band is reduced to a loudness envelope per frame (data/silence.band_envelope: 'mean' of all its bins, or
+    'topk' = mean of its topk loudest bins, which does not dilute tonal syllables), smoothed over smooth_ms and
+    thresholded at floor + alpha (peak - floor), floor / peak = its 20 % / 99.5 % quantiles over the song.
+    alpha_low (hysteresis, None = off): a segment is a run above floor + alpha_low (peak - floor) that reaches the
+    alpha threshold somewhere, so it starts on a clear onset and is not cut where the syllable dips in between.
+    Then runs closer than min_gap_ms are merged and runs shorter than min_dur_ms dropped."""
     hz = sr / n_fft
     lo, hi = max(int(band_hz[0] / hz) - 1, 0), min(int(band_hz[1] / hz) - 1, spec.shape[1])
-    env = spec[:, lo:hi].mean(1)
+    env = band_envelope(spec[:, lo:hi], envelope, topk)
     k = max(1, int(round(smooth_ms / 1000 / frame_s)))
     env = np.convolve(env, np.ones(k) / k, mode='same')
     floor, peak = np.quantile(env, 0.2), np.quantile(env, 0.995)
-    on = env > floor + alpha * (peak - floor)
+    high = env > floor + alpha * (peak - floor)
+    on = high if alpha_low is None else env > floor + min(alpha_low, alpha) * (peak - floor)
     d = np.diff(np.r_[0, on.astype(np.int8), 0])
-    segs = list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
+    segs = [(s, e) for s, e in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)) if high[s:e].any()]
     gap, dur = min_gap_ms / 1000 / frame_s, min_dur_ms / 1000 / frame_s
     merged = []
     for s, e in segs:
@@ -280,6 +288,11 @@ def main():
     g = p.add_argument_group('energy segmentation')
     g.add_argument('--band-hz', type=float, nargs=2, default=(1000, 10000))
     g.add_argument('--alpha', type=float, default=0.3, help='threshold between noise floor (0) and peak (1)')
+    g.add_argument('--alpha-low', type=float, default=None,
+                   help='hysteresis: a segment continues while above this threshold (default: off)')
+    g.add_argument('--envelope', choices=ENVELOPES, default='mean',
+                   help="loudness per frame: mean of the band's bins, or mean of its --topk loudest (tonal syllables)")
+    g.add_argument('--topk', type=int, default=6)
     g.add_argument('--min-dur-ms', type=float, default=8.0)
     g.add_argument('--min-gap-ms', type=float, default=4.0)
     g = p.add_argument_group('clustering')
@@ -349,7 +362,8 @@ def main():
                 segs = [(f0, f1) for f0, f1, *_ in gold]
             else:
                 segs = energy_segments(s_np, sr, n_fft, frame_s, a.band_hz, a.alpha,
-                                       min_dur_ms=a.min_dur_ms, min_gap_ms=a.min_gap_ms)
+                                       min_dur_ms=a.min_dur_ms, min_gap_ms=a.min_gap_ms, envelope=a.envelope,
+                                       topk=a.topk, alpha_low=a.alpha_low)
             if is_eval:
                 ev_songs[name] = dict(T=T, gold=gold, first_row=len(rows), n=len(segs))
                 if not a.oracle_segments:  # frame-level syllable/silence agreement with the annotation
