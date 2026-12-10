@@ -4,7 +4,6 @@ __version__ = "1.0.0"
 
 import argparse
 import json
-import yaml
 
 
 def get_task_config() -> argparse.Namespace:
@@ -23,7 +22,8 @@ def get_task_config() -> argparse.Namespace:
     sys_group.add_argument('--log-interval', type=int, default=50, help='Log training stats every N steps.')
     sys_group.add_argument('--manifest-path', type=str, default=None,
                            help='Reuse an existing SSL manifest CSV instead of building one from the dataset section.')
-    sys_group.add_argument('--device', default='cuda', type=str)
+    sys_group.add_argument('--device', default='auto', type=str,
+                           help='auto: cuda if available, else mps, else cpu; an unavailable device falls back the same way')
     sys_group.add_argument('--train-num-workers', default=8, type=int)
     sys_group.add_argument('--val-num-workers', default=4, type=int)
     sys_group.add_argument('--test-num-workers', default=4, type=int)
@@ -112,8 +112,23 @@ def get_task_config() -> argparse.Namespace:
                             choices=['ssl_mae', 'ssl_osc', 'supervised', 'semi-supervised', 'cosface'])
     task_group.add_argument('--cosface-scale', type=float, default=30.0, help='CosFace logit scale s.')
     task_group.add_argument('--cosface-margin', type=float, default=0.35, help='CosFace additive cosine margin m.')
-    task_group.add_argument('--cosface-background', action='store_true',
-                            help='Also learn a background (non-syllable) class; by default those frames are ignored.')
+    task_group.add_argument('--cosface-background', action=argparse.BooleanOptionalAction, default=True,
+                            help='Also learn a background (non-syllable) class (default); --no-cosface-background '
+                                 'ignores the unannotated frames (old behaviour).')
+    task_group.add_argument('--cosface-bg-mode', type=str, default='quiet', choices=['quiet', 'all'],
+                            help='background frames: quiet = unannotated AND no energy above cosface_bg_min_hz '
+                                 '(data/silence.py; the other unannotated frames are ignored); all = every '
+                                 'unannotated frame (old).')
+    task_group.add_argument('--cosface-bg-min-hz', type=float, default=2000.0,
+                            help='quiet mode: background frames have no energy above this frequency.')
+    task_group.add_argument('--cosface-bg-alpha', type=float, default=0.15,
+                            help='quiet mode: "no energy" = below floor + alpha (peak - floor) of that band in the '
+                                 'song; lower = stricter.')
+    task_group.add_argument('--cosface-bg-margin-ms', type=float, default=10.0,
+                            help='quiet mode: background frames are at least this far from annotated or loud frames.')
+    task_group.add_argument('--cosface-bg-max-ratio', type=float, default=1.0,
+                            help='training: at most this many background frames per syllable frame in a batch '
+                                 '(random subsample; 0 = no cap). Validation uses all.')
     task_group.add_argument('--cosface-within-bird', action=argparse.BooleanOptionalAction, default=True,
                             help='CosFace negatives only from the same bird (needs classes.json).')
     task_group.add_argument('--best-metric', type=str, default='val_syl_loss', choices=['val_loss', 'val_syl_loss'],
@@ -148,6 +163,7 @@ def get_task_config() -> argparse.Namespace:
             if args.config.endswith('.json'):
                 file_config, dataset_cfg = _flatten_json_config(json.load(f))
             else:
+                import yaml  # only YAML configs need PyYAML
                 file_config = yaml.safe_load(f) or {}
         safe_config = {k.replace('-', '_'): v for k, v in file_config.items()}
         known = {a.dest for a in parser._actions}
@@ -181,6 +197,8 @@ def _flatten_json_config(cfg: dict):
 
 
 def _validate_and_format_args(args: argparse.Namespace) -> argparse.Namespace:
+    from device_utils import pick_device
+    args.device = pick_device(args.device)  # the configs say "cuda": on a Mac this becomes mps (or cpu)
     assert args.task in ['ssl_mae', 'ssl_osc', 'supervised', 'semi-supervised', 'cosface'], args.task
     if args.task == 'cosface' and not (args.dataset or args.manifest_path):
         raise ValueError("Task 'cosface' needs a 'dataset' section with annotations (or --manifest-path segments.csv).")

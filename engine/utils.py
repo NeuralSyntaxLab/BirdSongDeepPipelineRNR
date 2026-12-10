@@ -30,3 +30,5 @@ def seed_everything(default_seed: int = 32) -> None:
     torch.manual_seed(seed)
     torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+    if getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available():
+        torch.mps.manual_seed(seed)

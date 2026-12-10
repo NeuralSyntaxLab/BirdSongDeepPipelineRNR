@@ -26,7 +26,7 @@ class MLPRNN(nn.Module):
     def forward(self, x):
         self.rnn.flatten_parameters()
         x = self.mlp(x)
-        with torch.autocast(device_type='cuda', enabled=False):
+        with torch.autocast(device_type=x.device.type, enabled=False):  # LSTM in float32 on any device
             x = x.float().contiguous()
             x, _ = self.rnn(x)
         return self.downsample(x)

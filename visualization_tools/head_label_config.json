@@ -1,0 +1,32 @@
+{
+  "_comment": "python head_label.py --config visualization_tools/head_label_config.json (or Load config in visualization_tools/head_label_gui.py). Keys starting with _ are ignored; null = default. With annotations: train (or retrain) the bird's head in <run_dir>/heads/<bird>, then label the dates. Without: the existing head is used.",
+
+  "run_dir": "logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42",
+  "checkpoint": null,
+  "bird": "RO",
+  "data_dir": "/Volumes/Extreme Pro",
+  "dates": ["2026-11-28:2026-12-07"],
+  "output": null,
+  "overwrite": false,
+  "head": null,
+
+  "annotations": ["/Volumes/Extreme Pro/RO/RO_annotation_RO_nadave_haya_merged_07122026.json"],
+  "train_dates": null,
+  "verified_only": false,
+  "exclude_labels": [],
+  "max_train_songs": 400,
+  "train_only": false,
+
+  "no_background": false,
+  "bg_label": -1,
+  "bg_min_hz": 2000,
+  "bg_margin_ms": 10,
+
+  "min_confidence": 0.0,
+  "low_confidence": "unknown",
+  "unknown_label": 999,
+  "skip_empty": false,
+  "background_segments": "drop",
+
+  "device": null
+}

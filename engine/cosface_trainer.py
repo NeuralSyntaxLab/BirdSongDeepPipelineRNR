@@ -3,7 +3,10 @@ separated. Usually initialised from an MAE or OSC checkpoint (pretrained_path, e
 on the human-verified songs listed in the run's dataset section (see cosface_manifest.py).
 
 Label ids of different birds are unrelated, so by default (cosface_within_bird) a frame's softmax only runs over
-its own bird's classes (+ background when cosface_background). Training is frame-level on sample_dur crops;
+its own bird's classes (+ background when cosface_background). Background (on by default) is silence-aware
+(cosface_bg_mode quiet, data/silence.py): only unannotated frames with no energy above cosface_bg_min_hz (2 kHz) are
+taught as background, the other unannotated frames (possibly unlabelled syllables) are ignored; in training at most
+cosface_bg_max_ratio background frames per syllable frame are used. Training is frame-level on sample_dur crops;
 validation runs whole val songs through the same windowing as embed.py (data/windowing.py: windows of sample_dur,
 0.25 s context per side, per-window min-max) and adds per-syllable metrics; the best checkpoint is chosen by
 best_metric (val_syl_loss by default, or val_loss)."""
@@ -41,6 +44,26 @@ def _frames(cos: torch.Tensor, y: torch.Tensor, background: bool):
         return cos[keep], y[keep]
     keep = y > 0  # background (0), padding and rare labels (-1) are ignored
     return cos[keep][:, 1:], y[keep] - 1
+
+
+def _cap_background(cos: torch.Tensor, t: torch.Tensor, ratio: float):
+    """Random subsample of the background frames (loss id 0) to at most ratio x the syllable frames (ratio <= 0:
+    all kept)."""
+    if ratio <= 0:
+        return cos, t
+    is_bg = t == 0
+    n_bg, n_keep = int(is_bg.sum()), int(ratio * (~is_bg).sum())
+    if n_bg <= n_keep:
+        return cos, t
+    keep = ~is_bg | (torch.rand(len(t), device=t.device) < n_keep / n_bg)
+    return cos[keep], t[keep]
+
+
+def background_cfg(args):
+    """BirdSongDataset's silence-aware background settings, or None (no background, or every unannotated frame)."""
+    if not args.cosface_background or args.cosface_bg_mode != 'quiet':
+        return None
+    return dict(min_hz=args.cosface_bg_min_hz, alpha=args.cosface_bg_alpha, margin_ms=args.cosface_bg_margin_ms)
 
 
 def _batch_frames(x, y):
@@ -133,11 +156,9 @@ def _pool_syllables(feats: torch.Tensor, y: torch.Tensor, seg: torch.Tensor):
     n = int(inv.max()) + 1
     f = F.normalize(feats.float()[valid], dim=-1)
     pooled = torch.zeros(n, f.shape[1], device=f.device).index_add_(0, inv, f)
-    lab = y[valid]
-    lo = torch.full((n,), torch.iinfo(lab.dtype).max, device=lab.device, dtype=lab.dtype).scatter_reduce(
-        0, inv, lab, 'amin')
-    hi = torch.full((n,), torch.iinfo(lab.dtype).min, device=lab.device, dtype=lab.dtype).scatter_reduce(
-        0, inv, lab, 'amax')
+    lab = y[valid].float()  # float32: mps has no int64 scatter_reduce; class ids are small, so this is exact
+    lo = torch.full((n,), float('inf'), device=lab.device).scatter_reduce(0, inv, lab, 'amin').long()
+    hi = torch.full((n,), float('-inf'), device=lab.device).scatter_reduce(0, inv, lab, 'amax').long()
     ambiguous = lo != hi
     keep = ~ambiguous & (lo > 0)
     return F.normalize(pooled[keep], dim=-1), lo[keep], int(ambiguous.sum())
@@ -157,6 +178,8 @@ def cosface_validate(model, loader, transforms, args, class_birds=None, same_bir
                                 within-bird negatives)
       val_cos_margin            target - impostor (> 0 means the frame is on the right side; grows with learning)
       val_acc_<bird>            frame accuracy per bird (if classes.json is available)
+      with background: val_frame_acc_syllables (syllable frames only, comparable with runs without background),
+      val_bg_recall (background frames predicted background), val_syl_as_bg (syllable frames predicted background)
     Per syllable (each annotated segment counts once; its embedding = mean of the L2-normalised frame features,
     renormalised):
       val_syl_loss, val_syl_acc, val_syl_macro_f1   CosFace loss (within-bird), within-bird accuracy, macro-F1
@@ -216,6 +239,11 @@ def cosface_validate(model, loader, transforms, args, class_birds=None, same_bir
                'val_target_cos': target_sum / n,
                'val_impostor_cos': impostor_sum / max(n_imp, 1)}
         out['val_cos_margin'] = out['val_target_cos'] - out['val_impostor_cos']
+        if bg:
+            sy = y_true > 0
+            out.update(val_frame_acc_syllables=float((y_true[sy] == y_pred[sy]).mean()) if sy.any() else float('nan'),
+                       val_bg_recall=float((y_pred[~sy] == 0).mean()) if (~sy).any() else float('nan'),
+                       val_syl_as_bg=float((y_pred[sy] == 0).mean()) if sy.any() else float('nan'))
         if class_birds is not None:
             birds = np.array(class_birds)[y_true]
             for b in sorted(set(birds)):
@@ -239,14 +267,16 @@ def run_cosface(args: argparse.Namespace) -> None:
     df = pd.read_csv(args.custom_df_path, index_col=[0, 1])
     train_df = _prepare_split_df(df[df.split == 'train'].copy())
     val_df = _prepare_split_df(df[df.split == 'val'].copy())
+    bg_cfg = background_cfg(args)
     train_set = BirdSongDataset(train_df, sample_dur=args.sample_dur, sr=args.sr, hop_length=args.hop_length,
-                                crop=True)
+                                crop=True, background=bg_cfg, n_fft=args.n_fft)
     train_loader = DataLoader(train_set, batch_size=args.train_batch_size, shuffle=True, drop_last=True,
                               collate_fn=train_set.collate_fn, num_workers=args.train_num_workers,
                               persistent_workers=args.train_num_workers > 0)
     val_loader = None
     if not val_df.empty:
-        val_set = BirdSongDataset(val_df, sr=args.sr, hop_length=args.hop_length, test=True, return_segments=True)
+        val_set = BirdSongDataset(val_df, sr=args.sr, hop_length=args.hop_length, test=True, return_segments=True,
+                                  background=bg_cfg, n_fft=args.n_fft)
         val_loader = DataLoader(val_set, batch_size=args.val_batch_size, shuffle=False,
                                 collate_fn=val_set.collate_fn, num_workers=args.val_num_workers)
     transforms = DataTransforms(
@@ -278,7 +308,11 @@ def run_cosface(args: argparse.Namespace) -> None:
                              min_lr=args.min_lr)
 
     log.info(f'[MODEL] #parameters: {sum(p.numel() for p in model.parameters()):_}, '
-             f'classes: {args.num_classes - 1} syllables' + (' + background' if args.cosface_background else '')
+             f'classes: {args.num_classes - 1} syllables'
+             + ((f' + silence-aware background (no energy above {args.cosface_bg_min_hz:g} Hz, alpha '
+                 f'{args.cosface_bg_alpha:g}, margin {args.cosface_bg_margin_ms:g} ms; at most '
+                 f'{args.cosface_bg_max_ratio:g} per syllable frame in training)' if bg_cfg else
+                 ' + background (every unannotated frame)') if args.cosface_background else '')
              + f', scale={args.cosface_scale}, margin={args.cosface_margin}, '
              + (f'projector {args.hidden_dim}->{args.projector_hidden_dim}->{args.projector_dim} (full lr; encoder '
                 f'lr x {args.encoder_lr_scale})' if args.projector_hidden_dim else 'no projector (loss on the encoder)'))
@@ -319,6 +353,8 @@ def run_cosface(args: argparse.Namespace) -> None:
         with torch.autocast(device_type=args.device, dtype=torch.bfloat16, enabled=args.device == 'cuda'):
             cos = model(x)
         cos, t = _frames(cos, y, args.cosface_background)
+        if args.cosface_background:
+            cos, t = _cap_background(cos, t, args.cosface_bg_max_ratio)
         if len(t) == 0:  # crop without any labelled frame: still step the schedule
             loss = cos.sum() * 0.0
             acc = float('nan')

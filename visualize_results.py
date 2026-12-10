@@ -49,6 +49,7 @@ from torchaudio.transforms import Spectrogram, AmplitudeToDB
 
 from data.birdsong_datasets import minmax_normalize
 from data.windowing import encode_windows, window_frames, window_info
+from device_utils import pick_device
 from embed import load_encoder, add_window_args, out_tag
 
 OTHER = 'other'
@@ -168,7 +169,8 @@ def main():
     add_window_args(p)
     p.add_argument('--batch-windows', type=int, default=16)
     p.add_argument('--seed', type=int, default=0)
-    p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    p.add_argument('--device', default='auto', type=pick_device,
+                   help='auto (default): cuda if available, else mps, else cpu')
     a = p.parse_args()
     torch.set_num_threads(min(16, os.cpu_count()))
 

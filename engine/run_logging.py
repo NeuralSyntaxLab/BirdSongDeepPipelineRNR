@@ -46,6 +46,8 @@ def log_environment(args: argparse.Namespace) -> None:
     log.info(f"[ENV] torch {torch.__version__}, device={args.device}, cuda_available={torch.cuda.is_available()}")
     if torch.cuda.is_available():
         log.info(f"[ENV] GPU: {torch.cuda.get_device_name(0)}")
+    elif str(args.device).startswith('mps'):
+        log.info("[ENV] Apple GPU (mps): float32, no bfloat16 autocast")
 
 
 class Throughput:
@@ -71,6 +73,8 @@ def _fmt(sec: float) -> str:
 
 
 def gpu_mem() -> str:
-    if not torch.cuda.is_available():
-        return ""
-    return f" | gpu_mem {torch.cuda.max_memory_allocated() / 2**30:.2f}GB"
+    if torch.cuda.is_available():
+        return f" | gpu_mem {torch.cuda.max_memory_allocated() / 2**30:.2f}GB"
+    if getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available():
+        return f" | mps_mem {torch.mps.driver_allocated_memory() / 2**30:.2f}GB"
+    return ""

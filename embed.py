@@ -38,6 +38,7 @@ from torch.utils.data import Dataset, DataLoader
 from torchaudio.transforms import Spectrogram, AmplitudeToDB
 
 from data.windowing import encode_windows, window_frames, window_info
+from device_utils import pick_device
 from models.ssl import MAENet, OSCNet
 from models.cosface import CosFaceNet
 
@@ -119,7 +120,8 @@ def main():
     add_window_args(p)
     p.add_argument('--batch-windows', type=int, default=64)
     p.add_argument('--num-workers', type=int, default=6)
-    p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    p.add_argument('--device', default='auto', type=pick_device,
+                   help='auto (default): cuda if available, else mps, else cpu')
     p.add_argument('--limit', type=int, default=None, help='only the first N files (smoke test)')
     a = p.parse_args()
 

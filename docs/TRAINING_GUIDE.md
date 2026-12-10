@@ -24,6 +24,8 @@ All commands run from the repo root with the `birdsong_ssl` conda env
 | 5 | **Bird-MAE masking**: 75 % of 160 ms × 2 kHz patches are masked, filled with a learned mask token, and the loss covers masked cells only. A long-span alternative (160–600 ms time spans) is also available. **OSC** is now a full competing stage 1, with run_dir logging, validation and an EMA-teacher checkpoint. | `data/birdsong_datasets.py`, `models/ssl.py`, `engine/ssl_trainer.py` | `mae_mask_mode` (patch / time_span), `mae_mask_ratio` (0.75), `mae_patch_freq_bins` (32), `mae_patch_frames` (80), `mae_span_min/max_frames` (50/200; 80/300 in the span config), `mae_mask_value` (token / zero), `mae_loss_on` (masked / all), `mae_visible_loss_weight` (0), `mae_norm_target` (false) |
 | 6 | **Per-syllable validation loss.** Each syllable counts once, whatever its length: frames are pooled per annotated segment, then scored. The best checkpoint is selected by it. Training loss stays frame-level. | `engine/cosface_trainer.py` | `best_metric` (val_syl_loss / val_loss) |
 | 6b | **1.5 s context.** Training crops are 1.5 s. Validation, `embed.py`, `zero_shot_label.py` and `visualize_results.py` see 1.5 s windows: 1.0 s core plus 0.25 s context on each side, min-max normalised per window like a training crop. All four share one windowing function. | `data/windowing.py` | `sample_dur: 1.5` in the new configs; scripts: `--context-s`, `--legacy-window` |
+| 7 | **Silence-aware background class** (on by default). CosFace also learns a background prototype, but only from unannotated frames with no energy above 2 kHz, at least 10 ms from any annotated or loud frame. Other unannotated frames (possibly unlabelled syllables) are ignored. In training, background frames are capped at 1 per syllable frame. New validation metrics: `val_frame_acc_syllables`, `val_bg_recall`, `val_syl_as_bg`. `head_label.py` uses the same rule for its background class. | `data/silence.py`, `data/birdsong_datasets.py`, `engine/cosface_trainer.py` | `cosface_background` (true), `cosface_bg_mode` (quiet / all), `cosface_bg_min_hz` (2000), `cosface_bg_alpha` (0.15), `cosface_bg_margin_ms` (10), `cosface_bg_max_ratio` (1.0) |
+| 8 | **Device fallback**: `device` cuda → mps → cpu. A config that says `"cuda"` runs on a Mac's GPU (mps, float32). | `device_utils.py`, `config.py`, scripts | `device` (auto) |
 
 New CosFace validation metrics in `history.csv` and the learning curves:
 
@@ -78,7 +80,7 @@ edited. See §3 for what changes if you re-run them with the new code.
 
   | Stage | New defaults | Settings that restore the old behaviour |
   |---|---|---|
-  | CosFace | within-bird negatives, projector, checkpoint by `val_syl_loss`, windowed validation | `"cosface_within_bird": false, "projector_hidden_dim": 0, "best_metric": "val_loss"` (windowed validation has no switch) |
+  | CosFace | within-bird negatives, projector, silence-aware background, checkpoint by `val_syl_loss`, windowed validation | `"cosface_within_bird": false, "projector_hidden_dim": 0, "best_metric": "val_loss", "cosface_background": false` (windowed validation has no switch) |
   | MAE | patch masking, mask token, masked-only loss | `"mae_mask_mode": "time_span", "mae_mask_value": "zero", "mae_loss_on": "all"` |
 
   MAE `val_loss` is now masked-only and CosFace `val_loss` is within-bird, so neither is comparable with old

@@ -102,6 +102,11 @@
   "task_specific": {
     "cosface_scale": 30.0,
     "cosface_margin": 0.35,
-    "cosface_background": false
+    "cosface_background": true,
+    "cosface_bg_mode": "quiet",
+    "cosface_bg_min_hz": 2000,
+    "cosface_bg_alpha": 0.15,
+    "cosface_bg_margin_ms": 10,
+    "cosface_bg_max_ratio": 1.0
   }
 }

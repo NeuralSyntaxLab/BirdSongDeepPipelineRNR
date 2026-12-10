@@ -1,0 +1,48 @@
+{
+  "_comment": "python visualization_tools/embedding_explorer.py --config visualization_tools/example_config.json. Keys starting with _ are ignored. Remove a key (or set null) to use its default.",
+
+  "mode": "auto",
+  "explorer_dir": "logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42/explorer/RO_step13500_win1.5s_2026-11-07_to_2026-11-16",
+  "rebuild": false,
+
+  "run_dir": "logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42",
+  "annotations": ["/Volumes/Extreme Pro/RO/RO_annotation_RO_nadave_haya_merged_07122026.json"],
+  "audio_root": "/Volumes/Extreme Pro",
+  "dates": ["2026-11-00:2026-11-16"],
+  "seed": 0,
+
+  "build": {
+    "checkpoint": null,
+    "features": "encoder",
+    "verified_only": false,
+    "holdout_only": false,
+    "exclude_labels": ["1", "10", "1000", "101", "11", "110", "111","12", "120", "2", "20", "21", "22", "3", "30", "300", "301", "302", "31", "4", "401", "404", "41", "414", "441", "5", "6", "61", "666", "7", "8", "9", "91"],
+    "feature_band_khz": [0.5],
+    "batch_windows": 32,
+    "num_workers": 2,
+    "device": null
+  },
+
+  "projection": {
+    "projection": "umap",
+    "n_neighbors": 15,
+    "min_dist": 0.1,
+    "metric": "cosine",
+    "fit_max": 100000
+  },
+
+  "view": {
+    "color_by": "label",
+    "labels": null,
+    "birds": null,
+    "max_points": 200000,
+    "point_size": 3.0,
+    "window_s": 0.5,
+    "fmax_khz": null
+  },
+
+  "export": {
+    "annotations": null,
+    "out_dir": null
+  }
+}

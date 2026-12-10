@@ -5,6 +5,7 @@ __version__ = "1.0.0"
 import math
 import random
 import librosa
+import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
@@ -14,6 +15,7 @@ from torchaudio.transforms import Spectrogram, AmplitudeToDB, FrequencyMasking, 
 
 from typing import Tuple, List, Union, Optional
 from .augmentations import apply_random_gain, apply_bernoulli_noise, ChannelAugment
+from .silence import background_mask
 
 
 def minmax_normalize(x: torch.Tensor) -> torch.Tensor:
@@ -35,10 +37,16 @@ class BirdSongDataset(Dataset):
                  hop_length: int = 64,
                  test: bool = False,
                  crop: bool = False,
-                 return_segments: bool = False) -> None:
+                 return_segments: bool = False,
+                 background: Optional[dict] = None,
+                 n_fft: int = 512) -> None:
         """return_segments: also return a per-frame segment index (row order of the song's segments, -1 = none),
         painted like the labels; collate_fn then returns (x, y, seg, n_samples) instead of (x, y), n_samples = each
-        song's sample count before padding."""
+        song's sample count before padding.
+        background: silence-aware background (data/silence.py), a dict of min_hz, alpha, margin_ms. Unannotated
+        frames (label 0) stay 0 (background) only where the song is quiet above min_hz, away from annotated and loud
+        frames; the other unannotated frames become -1 (ignored). Judged on the whole clean song, before cropping
+        and augmentation. None: every unannotated frame stays 0 (old behaviour)."""
 
         super().__init__()
         self.df = df
@@ -49,7 +57,24 @@ class BirdSongDataset(Dataset):
         self.test = test
         self.crop = crop
         self.return_segments = return_segments
+        self.background = background
+        self.n_fft = n_fft
+        self._spec = None
         self.size = self.df.audio_file.unique().shape[0]
+
+    def _silence_aware(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        """y with the unannotated frames that are not safely background set to -1 (see __init__)."""
+        if x.shape[0] <= self.n_fft:
+            return torch.where(y == 0, torch.full_like(y, -1.), y)
+        if self._spec is None:  # built in the worker
+            self._spec = nn.Sequential(Spectrogram(n_fft=self.n_fft, hop_length=self.hop_length, power=2),
+                                       AmplitudeToDB('power', top_db=80))
+        with torch.no_grad():
+            s = self._spec(x)[1:]  # F, T dB without DC
+        s = ((s - s.min()) / (s.max() - s.min() + 1e-9)).T.numpy()  # T, F per-song min-max, as embed / head_label
+        bg = background_mask(s, (y != 0).numpy(), self.sr, self.n_fft, self.hop_length / self.sr,
+                             **self.background)
+        return torch.where((y == 0) & ~torch.from_numpy(bg), torch.full_like(y, -1.), y)
 
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, ...]:
         entry = self.df.loc[idx]  # multi-index to get multiple rows for the recording
@@ -70,6 +95,8 @@ class BirdSongDataset(Dataset):
                 y[on:off + 1] = -1 if l > IGNORE_LABEL_ABOVE else l
                 if seg is not None:
                     seg[on:off + 1] = k
+        if self.background is not None:
+            y = self._silence_aware(x, y)
 
         if self.test:
             return (x, y, seg) if self.return_segments else (x, y)

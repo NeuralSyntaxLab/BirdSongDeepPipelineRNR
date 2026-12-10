@@ -1,0 +1,836 @@
+"""Label a bird's songs with a per-bird classifier head on top of a trained encoder's embeddings.
+
+Two stages, one command:
+  train  (when --annotations are given) embed the bird's annotated segments with the frozen encoder of --run-dir
+         (mean of the frame embeddings over each segment, same preprocessing and windowing as embed.py), fit a
+         logistic-regression head (L2-normalised, standardised embeddings), score it on held-out songs, and save it to
+         <run-dir>/heads/<bird>/ (or --head):
+           head.npz      W (C, D), b (C,), mu (D,), sd (D,), classes
+           head.json     encoder checkpoint, features, windowing, segmentation, label type, classes, training songs
+           metrics.json  held-out accuracy / macro-F1 on the annotated segments, and end-to-end accuracy on the
+                         energy-detected segments of the held-out songs (the way labelling sees them)
+           per_class.csv held-out precision / recall / F1 per label
+         Background class (on unless --no-background): the head also learns a label --bg-label (-1) for what is not a
+         syllable. Its examples are cut from the frames of the annotated songs that are in no annotated segment and
+         have no energy above --bg-min-hz (2000 Hz: quiet or low-frequency only, so an unannotated syllable is not
+         taken for background), at least --bg-margin-ms from both; the pieces get the lengths of the annotated
+         syllables, and there are at most --bg-max-frac times as many as segments of the largest label.
+         Retraining replaces the head (the previous one is kept in head.prev/). Training pools the annotated
+         segments over frames [floor(onset), ceil(offset) + 1) like embed.py / zero_shot_label.gold_frames; labelling
+         pools the detected segments over their frames [f0, f1) as zero_shot_label.py does.
+  label  find the bird's wavs under <data-dir>/<bird>/<day folder>/... for --dates (day folders named 2026-09-15 or
+         RO_2026-09-15; no_song/ and ._ files are skipped), segment every song with the energy segmenter of
+         zero_shot_label.py, classify each segment with the head and write an annotation JSON in the lab's format:
+           {"2026-11-18": [{"file_name": "...wav", "human_verified": false,
+                            "segments": [[onset_s, offset_s, label, confidence], ...]}, ...]}
+         Without --annotations the head is found by bird name in <run-dir>/heads/<bird>/ (only --head when it is
+         given); a head trained for another bird is refused unless --allow-other-bird. Labelling always
+         uses the head's own encoder checkpoint, features, windowing and segmentation settings.
+         Segments whose confidence is below --min-confidence get --unknown-label (999) or are dropped. Segments the
+         head calls background are dropped (--background-segments keep: written with the background label).
+
+Examples:
+  python head_label.py --run-dir logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42 --bird RO \\
+      --data-dir "/Volumes/Extreme Pro" --annotations "/Volumes/Extreme Pro/RO/RO_annotation_merged.json" \\
+      --dates 2026-11-28:2026-12-07
+  python head_label.py --run-dir logs/ssl_mae/mae_patch_8birds_2026_12_08_04_10_42 --bird RO \\
+      --data-dir "/Volumes/Extreme Pro" --dates 2026-11-18          # reuses <run-dir>/heads/RO
+  python head_label.py --config visualization_tools/head_label_config.json
+GUI: python visualization_tools/head_label_gui.py
+"""
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import time
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+REPO = Path(__file__).resolve().parent
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from visualization_tools.embedding_explorer import (DATE_RE, _as_label_type, argv_for, date_filter, is_hidden,
+                                                     read_annotations, song_date)
+
+SEG_DEFAULTS = dict(band_hz=[1000.0, 10000.0], alpha=0.3, min_dur_ms=8.0, min_gap_ms=4.0)
+IGNORE_LABEL_ABOVE = 996  # data/birdsong_datasets.py: integer labels above it (997-999) are ignored in training
+EXCLUDED_DIRS = ('no_song',)  # folders (below the day folder) whose wavs are not songs
+
+
+# ======================================================================================================================
+# data layout (no torch: used by the GUI)
+# ======================================================================================================================
+
+def bird_dir(data_dir, bird) -> Path:
+    """<data_dir>/<bird>, or data_dir itself when it is the bird's folder."""
+    d = Path(data_dir)
+    if (d / bird).is_dir():
+        return d / bird
+    if d.name == bird and d.is_dir():
+        return d
+    raise SystemExit(f'no folder for bird {bird!r} in {d} (expected {d / bird})')
+
+
+def list_days(bdir) -> dict:
+    """{'YYYY-MM-DD': [day folder, ...]} from the immediate subfolders whose name contains a date (2026-09-15 and
+    RO_2026-09-15 both count; two folders of the same day are merged)."""
+    days = {}
+    try:
+        subs = sorted(Path(bdir).iterdir())
+    except OSError:
+        return days
+    for p in subs:
+        if p.name.startswith(('.', '$')) or not p.is_dir():
+            continue
+        m = DATE_RE.search(p.name)
+        if m:
+            days.setdefault(m.group(), []).append(p)
+    return dict(sorted(days.items()))
+
+
+def list_birds(data_dir) -> list:
+    """Subfolders of data_dir that hold day folders."""
+    try:
+        subs = sorted(Path(data_dir).iterdir())
+    except OSError:
+        return []
+    return [p.name for p in subs if p.is_dir() and not p.name.startswith(('.', '$')) and list_days(p)]
+
+
+def _keep(path, root) -> bool:
+    """Not a ._ file and not under a ._ or no_song folder, judged on the path below root (the day / bird folder)."""
+    parts = Path(path).relative_to(root).parts
+    return not any(p.startswith('._') for p in parts) and not any(x in p for p in parts[:-1] for x in EXCLUDED_DIRS)
+
+
+def find_wavs(bdir, dates=None, days=None) -> list:
+    """[(day, wav path)] of the bird's recordings on the days kept by --dates specs and/or in the set `days`, sorted
+    by file name and deduplicated by it. Searches only inside the selected day folders; a bird without day folders
+    is searched recursively and the day taken from the file name."""
+    keep = date_filter(dates) if dates else (lambda d: True)
+    want = (lambda d: keep(d) and (days is None or d in days))
+    folders = list_days(bdir)
+    out = {}
+    if folders:
+        for day, dirs in folders.items():
+            if not want(day):
+                continue
+            for d in dirs:
+                for f in d.rglob('*.wav'):
+                    if _keep(f, d):
+                        out.setdefault(f.name, (day, f))
+    else:
+        for f in Path(bdir).rglob('*.wav'):
+            day = song_date(None, f.name)
+            if _keep(f, bdir) and day and want(day):
+                out.setdefault(f.name, (day, f))
+    return [out[k] for k in sorted(out)]
+
+
+# ======================================================================================================================
+# head location (no torch: used by the GUI)
+# ======================================================================================================================
+
+def default_head_dir(run_dir, bird) -> Path:
+    return Path(run_dir) / 'heads' / bird
+
+
+def head_location(run_dir, bird, head=None) -> Path:
+    """Where the bird's head is saved / looked up: --head if given, else <run_dir>/heads/<bird>."""
+    return Path(head) if head else default_head_dir(run_dir, bird)
+
+
+def find_head(run_dir, bird, head=None):
+    """The head dir if it holds head.json, else None. An explicit --head is the only place looked at."""
+    if head:
+        return Path(head) if (Path(head) / 'head.json').is_file() else None
+    if run_dir and (default_head_dir(run_dir, bird) / 'head.json').is_file():
+        return default_head_dir(run_dir, bird)
+    return None
+
+
+def head_summary(head_dir) -> str:
+    """One line about a saved head, from head.json."""
+    m = json.load(open(Path(head_dir) / 'head.json'))
+    met = m.get('metrics', {})
+    acc = f"held-out acc {met['acc']:.2f}" if met.get('acc') is not None else 'no held-out score'
+    if met.get('e2e_acc') is not None:
+        acc += f", end-to-end {met['e2e_acc']:.2f}"
+    bg = f" (+ background {m['background']['label']})" if m.get('background') else ''
+    return (f"trained {m.get('created', '?')[:16].replace('T', ' ')} | {len(m.get('classes', []))} labels{bg} | {acc} | "
+            f"{m.get('n_songs', '?')} songs | step {m.get('step', '?')} {m.get('features', '')}")
+
+
+def annotation_label_type(paths) -> str:
+    """'int' if every segment label in the JSONs is an integer (the lab's format), else 'str'."""
+    for p in paths:
+        for entries in json.load(open(p)).values():
+            for e in entries:
+                for s in e.get('segments', []):
+                    if len(s) < 3 or isinstance(s[2], bool) or not isinstance(s[2], int):
+                        return 'str'
+    return 'int'
+
+
+# ======================================================================================================================
+# the head
+# ======================================================================================================================
+
+def l2n(X):
+    return X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-8)
+
+
+class SegmentHead:
+    """Multinomial logistic regression on L2-normalised, standardised segment embeddings, stored as numpy arrays so
+    labelling needs no sklearn."""
+
+    def __init__(self, classes, label_type, mu, sd, W, b):
+        self.classes, self.label_type = [str(c) for c in classes], label_type
+        self.mu, self.sd, self.W, self.b = (np.asarray(v, np.float32) for v in (mu, sd, W, b))
+
+    def _prep(self, X):
+        return (l2n(np.asarray(X, np.float32)) - self.mu) / self.sd
+
+    def predict_proba(self, X):
+        z = self._prep(X) @ self.W.T + self.b
+        z = np.exp(z - z.max(1, keepdims=True))
+        return z / z.sum(1, keepdims=True)
+
+    def predict(self, X):
+        return np.asarray(self.classes, dtype=object)[self.predict_proba(X).argmax(1)]
+
+    @classmethod
+    def fit(cls, X, y, label_type, C=1.0, balanced=False):
+        from sklearn.linear_model import LogisticRegression
+        Xn = l2n(np.asarray(X, np.float32))
+        mu, sd = Xn.mean(0), Xn.std(0) + 1e-6
+        clf = LogisticRegression(C=C, max_iter=2000, class_weight='balanced' if balanced else None)
+        clf.fit((Xn - mu) / sd, np.asarray(y, dtype=str))
+        W, b = clf.coef_, clf.intercept_
+        if len(clf.classes_) == 2:  # binary: one row; softmax([0, z]) = sigmoid(z)
+            W, b = np.vstack([np.zeros_like(W), W]), np.r_[0.0, b]
+        return cls(list(clf.classes_), label_type, mu, sd, W, b)
+
+    def cast(self, label):
+        return _as_label_type(str(label), 0 if self.label_type == 'int' else '')
+
+    def save(self, d, meta):
+        """Writes head.npz and head.json into d (a fresh folder: see install_head)."""
+        d = Path(d)
+        d.mkdir(parents=True, exist_ok=True)
+        np.savez(d / 'head.npz', W=self.W, b=self.b, mu=self.mu, sd=self.sd, classes=np.array(self.classes, dtype=str))
+        json.dump(meta, open(d / 'head.json', 'w'), indent=2, default=str)
+
+    @classmethod
+    def load(cls, d):
+        d = Path(d)
+        meta = json.load(open(d / 'head.json'))
+        z = np.load(d / 'head.npz')
+        return cls([str(c) for c in z['classes']], meta.get('label_type', 'str'), z['mu'], z['sd'], z['W'],
+                   z['b']), meta
+
+
+# ======================================================================================================================
+# encoder and song embedding (torch, imported lazily)
+# ======================================================================================================================
+
+_ENCODERS = {}
+
+
+def load_run_encoder(run_dir, checkpoint, features, context_s, legacy, device, threads=None):
+    """The run's encoder and everything needed to embed a song like embed.py does (cached per checkpoint)."""
+    from types import SimpleNamespace
+    import torch
+    from torchaudio.transforms import Spectrogram, AmplitudeToDB
+    from embed import load_encoder
+    from data.windowing import window_frames, window_info
+
+    run_dir = Path(run_dir)
+    cfg = json.load(open(run_dir / 'config.json'))
+    if checkpoint:
+        ckpt_path = Path(checkpoint)
+    else:
+        best = sorted(run_dir.glob('best_*.pt'))
+        if not best:
+            raise SystemExit(f'no best_*.pt in {run_dir}: pass --checkpoint')
+        ckpt_path = best[0]
+    key = (str(ckpt_path.resolve()), features, context_s, legacy, device)
+    if key in _ENCODERS:
+        return _ENCODERS[key]
+    torch.set_num_threads(threads or min(16, os.cpu_count()))
+    torch.set_grad_enabled(False)
+    encoder, ckpt_info = load_encoder(ckpt_path, cfg, device, features)
+    sr, hop, n_fft = cfg['sr'], cfg['hop_length'], cfg['n_fft']
+    frame_s = hop / sr
+    core, ctx = window_frames(cfg['sample_dur'], sr, hop, context_s, legacy)
+    emb_dim = int(encoder(torch.zeros(1, 8, cfg['input_dim'], device=device)).shape[-1])
+    E = SimpleNamespace(encoder=encoder, cfg=cfg, run_dir=run_dir, ckpt_path=ckpt_path, ckpt_info=ckpt_info, sr=sr,
+                        hop=hop, n_fft=n_fft, frame_s=frame_s, core=core, ctx=ctx, legacy=legacy, features=features,
+                        context_s=context_s, device=device, emb_dim=emb_dim,
+                        win=window_info(core, ctx, legacy, frame_s),
+                        spec_fn=Spectrogram(n_fft=n_fft, hop_length=hop, power=2).to(device),
+                        db_fn=AmplitudeToDB('power', top_db=80).to(device))
+    print(f'encoder {ckpt_path} {ckpt_info} features={features} dim={emb_dim} device={device}\n'
+          f'windows {E.win}', flush=True)
+    _ENCODERS[key] = E
+    return E
+
+
+def iter_songs(E, paths, num_workers=2, batch_windows=64):
+    """Yields (i, h (T, D) numpy frame embeddings, s (T, F) per-song min-max dB spectrogram) per readable song."""
+    from torch.utils.data import DataLoader
+    from zero_shot_label import embed_song
+
+    loader = DataLoader(_SafeWavs([str(p) for p in paths], E.sr), batch_size=None, num_workers=num_workers,
+                        prefetch_factor=4 if num_workers else None)
+    for i, x in loader:
+        if isinstance(x, str) or len(x) < E.n_fft:
+            print(f'[WARN] skipped unreadable or too short song {paths[i]}: {x if isinstance(x, str) else len(x)}',
+                  flush=True)
+            continue
+        h, s = embed_song(x.to(E.device), E.encoder, E.spec_fn, E.db_fn, E.core, E.ctx, batch_windows, E.legacy)
+        yield i, h.cpu().numpy(), s
+
+
+class _SafeWavs:
+    """embed.WavDataset that returns (i, error string) for a song it cannot read (module level: picklable)."""
+
+    def __init__(self, files, sr):
+        from embed import WavDataset
+        self.ds = WavDataset(files, sr)
+
+    def __len__(self):
+        return len(self.ds)
+
+    def __getitem__(self, i):
+        try:
+            return self.ds[i]
+        except Exception as err:  # noqa: BLE001 (corrupt / truncated wav)
+            return i, repr(err)
+
+
+def pool(h, ranges):
+    """(n, D) mean embedding of each (f0, f1) frame range of h (T, D)."""
+    if not len(ranges):
+        return np.zeros((0, h.shape[1]), np.float32)
+    return np.stack([h[f0:f1].mean(0) for f0, f1 in ranges]).astype(np.float32)
+
+
+def seg_params(a, meta=None):
+    """Segmentation settings: the command line's, else the head's (labelling), else zero_shot's defaults."""
+    base = dict(SEG_DEFAULTS, **((meta or {}).get('segmentation') or {}))
+    return {k: (list(getattr(a, k)) if k == 'band_hz' else getattr(a, k)) if getattr(a, k, None) is not None
+            else base[k] for k in SEG_DEFAULTS}
+
+
+def detect(E, s, sp):
+    from zero_shot_label import energy_segments
+    return energy_segments(s, E.sr, E.n_fft, E.frame_s, tuple(sp['band_hz']), sp['alpha'], min_dur_ms=sp['min_dur_ms'],
+                           min_gap_ms=sp['min_gap_ms'])
+
+
+def background_mask(E, s, gold, T, a):
+    """(T,) frames that may serve as background: in no annotated segment and quiet above --bg-min-hz, at least
+    --bg-margin-ms away from both (data/silence.py, shared with the CosFace trainer)."""
+    from data.silence import background_mask as bg_mask
+    ann = np.zeros(T, bool)
+    for f0, f1, *_ in gold:
+        ann[f0:f1] = True
+    return bg_mask(s, ann, E.sr, E.n_fft, E.frame_s, a.bg_min_hz, a.bg_alpha, a.bg_margin_ms)
+
+
+def cut_chunks(mask, lengths, rng):
+    """[(f0, f1)] consecutive pieces of the runs of mask, each as long as a random one of lengths (frames)."""
+    d = np.diff(np.r_[0, mask.astype(np.int8), 0])
+    out = []
+    for r0, r1 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+        p = int(r0)
+        while True:
+            n = int(rng.choice(lengths))
+            if p + n > r1:
+                break
+            out.append((p, p + n))
+            p += n
+    return out
+
+
+# ======================================================================================================================
+# train
+# ======================================================================================================================
+
+def _scores(y_true, y_pred):
+    import warnings
+    from sklearn import metrics as skm
+    warnings.filterwarnings('ignore', message='y_pred contains classes not in y_true')
+    return dict(acc=float(skm.accuracy_score(y_true, y_pred)),
+                macro_f1=float(skm.f1_score(y_true, y_pred, average='macro', zero_division=0)),
+                balanced_acc=float(skm.balanced_accuracy_score(y_true, y_pred)))
+
+
+def train_head(a) -> Path:
+    from sklearn import metrics as skm
+    from zero_shot_label import gold_frames
+    if not a.run_dir:
+        raise SystemExit('training a head needs --run-dir (the encoder)')
+    t0 = time.time()
+    label_type = annotation_label_type(a.annotations)
+    songs = read_annotations(a.annotations, a.verified_only, a.exclude_labels or [], a.train_dates)
+    if not songs:
+        raise SystemExit('no annotated song with segments in --annotations' +
+                         (f' on --train-dates {" ".join(a.train_dates)}' if a.train_dates else ''))
+    ignored = (lambda l: label_type == 'int' and int(l) > IGNORE_LABEL_ABOVE)
+    bg, bg_lab = not a.no_background, str(a.bg_label).strip()
+    if bg:
+        if label_type == 'int':
+            try:
+                bg_lab = str(int(bg_lab))
+            except ValueError:
+                raise SystemExit(f'--bg-label {a.bg_label!r} must be an integer: the labels are integers')
+        if bg_lab in {str(sg[2]) for s in songs for sg in s[3]}:
+            raise SystemExit(f'--bg-label {bg_lab} is a label of the annotations: choose another one')
+    bdir = bird_dir(a.data_dir, a.bird)
+    wavs = {p.name: p for _, p in find_wavs(bdir, days={s[4] for s in songs if s[4]})}
+    found = [s for s in songs if s[0] in wavs]
+    print(f'{len(songs)} annotated songs, {len(found)} found under {bdir} ({len(songs) - len(found)} without audio)',
+          flush=True)
+    if not found:
+        raise SystemExit(f'none of the annotated songs was found under {bdir}: is --data-dir / --bird right?')
+    rng = np.random.default_rng(a.seed)
+    if a.max_train_songs and len(found) > a.max_train_songs:
+        found = [found[i] for i in sorted(rng.choice(len(found), a.max_train_songs, replace=False))]
+    n_test = max(1, int(round(a.test_frac * len(found)))) if len(found) >= 5 and a.test_frac > 0 else 0
+    is_test = np.zeros(len(found), bool)
+    is_test[rng.choice(len(found), n_test, replace=False)] = True
+    if not n_test:
+        print('[WARN] fewer than 5 songs (or --test-frac 0): no held-out evaluation', flush=True)
+
+    E = load_run_encoder(a.run_dir, a.checkpoint, a.features, a.context_s, a.legacy_window, a.device, a.threads)
+    sp = seg_params(a)
+    X, y, song_of, ev = [], [], [], []  # ev: per test song (gold frame labels, detected ranges, their embeddings)
+    syl_len = []  # frame lengths of the annotated segments: the background pieces get the same lengths
+    for n, (i, h, s) in enumerate(iter_songs(E, [wavs[f[0]] for f in found], a.num_workers, a.batch_windows), 1):
+        T = h.shape[0]
+        gold = gold_frames(found[i][3], E.frame_s, T)
+        keep = [(f0, f1, lab) for f0, f1, lab, *_ in gold if not ignored(lab)]
+        if keep:
+            X.append(pool(h, [(f0, f1) for f0, f1, _ in keep]))
+            y += [lab for *_, lab in keep]
+            song_of += [i] * len(keep)
+            syl_len += [f1 - f0 for f0, f1, _ in keep]
+        if bg and syl_len:
+            ch = cut_chunks(background_mask(E, s, gold, T, a), syl_len, rng)
+            if ch:
+                X.append(pool(h, ch))
+                y += [bg_lab] * len(ch)
+                song_of += [i] * len(ch)
+        if is_test[i]:
+            gl = np.full(T, '', dtype=object)
+            for f0, f1, lab, *_ in gold:
+                gl[f0:f1] = lab
+            segs = detect(E, s, sp)
+            ev.append(dict(gl=gl, segs=segs, X=pool(h, segs)))
+        if n % 25 == 0 or n == len(found):
+            el = time.time() - t0
+            print(f'{n}/{len(found)} songs embedded, {len(y)} segments | {el / 60:.1f} min', flush=True)
+    if not X:
+        raise SystemExit('no usable annotated segment (all labels ignored or excluded?)')
+    X, y, song_of = np.concatenate(X), np.asarray(y, dtype=object), np.asarray(song_of)
+    n_bg_found = int((y == bg_lab).sum()) if bg else 0
+    if bg:
+        is_bg = y == bg_lab
+        if not n_bg_found:
+            print('[WARN] no background frames found (no quiet stretch below --bg-min-hz?): head without background',
+                  flush=True)
+        elif (~is_bg).any():
+            cap = max(1, int(round(a.bg_max_frac * max(Counter(y[~is_bg]).values()))))
+            if n_bg_found > cap:
+                keep_m = np.ones(len(y), bool)
+                keep_m[rng.choice(np.flatnonzero(is_bg), n_bg_found - cap, replace=False)] = False
+                X, y, song_of = X[keep_m], y[keep_m], song_of[keep_m]
+        print(f'background {bg_lab}: {int((y == bg_lab).sum())} pieces kept of {n_bg_found} found', flush=True)
+    test_mask = is_test[song_of]
+
+    def kept_classes(mask):
+        cnt = Counter(y[mask])
+        keep = {c for c, k in cnt.items() if k >= a.min_count}
+        dropped = {c: k for c, k in cnt.items() if k < a.min_count}
+        if dropped:
+            print(f'labels with fewer than {a.min_count} segments left out: {dict(sorted(dropped.items()))}', flush=True)
+        if len(keep) < 2:
+            raise SystemExit(f'only {len(keep)} label(s) with at least {a.min_count} segments: cannot train a head')
+        return keep
+
+    metrics, per_class = {}, None
+    if n_test:
+        tr = ~test_mask & np.isin(y, list(kept_classes(~test_mask)))
+        head = SegmentHead.fit(X[tr], y[tr], label_type, a.C, a.balanced)
+        te = test_mask & np.isin(y, head.classes)
+        yp = head.predict(X[te])
+        if bg and bg_lab in head.classes:
+            sy = (y[te] != bg_lab)
+            metrics.update(acc_syllables=float(np.mean(y[te][sy].astype(str) == yp[sy].astype(str))) if sy.any()
+                           else None)
+        metrics.update(_scores(y[te].astype(str), yp.astype(str)), n_train_segments=int(tr.sum()),
+                       n_test_segments=int(te.sum()), n_test_unseen_label=int((test_mask & ~te).sum()),
+                       n_train_songs=int((~is_test).sum()), n_test_songs=int(n_test))
+        rep = skm.classification_report(y[te].astype(str), yp.astype(str), output_dict=True, zero_division=0)
+        per_class = pd.DataFrame([dict(label=k, **v) for k, v in rep.items() if isinstance(v, dict)])
+        # end to end on the held-out songs: energy-detected segments, true label = majority of the frames covered
+        tp = fp = fn = 0
+        e_true, e_pred, n_sil, n_other, n_sil_bg = [], [], 0, 0, 0
+        for e in ev:
+            gm = e['gl'] != ''
+            pm = np.zeros(len(gm), bool)
+            for f0, f1 in e['segs']:
+                pm[f0:f1] = True
+            tp, fp, fn = tp + (gm & pm).sum(), fp + (~gm & pm).sum(), fn + (gm & ~pm).sum()
+            pred = head.predict(e['X']) if len(e['segs']) else []
+            for (f0, f1), p in zip(e['segs'], pred):
+                v = [l for l in e['gl'][f0:f1] if l]
+                if not v:
+                    n_sil += 1
+                    n_sil_bg += bool(bg and p == bg_lab)
+                    continue
+                t = Counter(v).most_common(1)[0][0]
+                if t not in head.classes:
+                    n_other += 1
+                    continue
+                e_true.append(t), e_pred.append(p)
+        n_det = sum(len(e['segs']) for e in ev)
+        prec, rec = tp / max(tp + fp, 1), tp / max(tp + fn, 1)
+        metrics.update(e2e_acc=float(np.mean(np.asarray(e_true) == np.asarray(e_pred))) if e_true else None,
+                       e2e_n_segments=n_det, e2e_silence_frac=n_sil / max(n_det, 1),
+                       e2e_unknown_label_frac=n_other / max(n_det, 1),
+                       **(dict(e2e_silence_as_background=n_sil_bg / n_sil if n_sil else None,
+                               e2e_syllable_as_background=float(np.mean(np.asarray(e_pred) == bg_lab))
+                               if e_true else None) if bg and bg_lab in head.classes else {}),
+                       seg_frame_precision=float(prec), seg_frame_recall=float(rec),
+                       seg_frame_f1=float(2 * prec * rec / max(prec + rec, 1e-9)))
+        print('held-out ' + ', '.join(f'{k} {v:.3f}' if isinstance(v, float) else f'{k} {v}'
+                                      for k, v in metrics.items()), flush=True)
+    if not n_test or not a.no_refit:
+        allm = np.isin(y, list(kept_classes(np.ones(len(y), bool))))
+        head = SegmentHead.fit(X[allm], y[allm], label_type, a.C, a.balanced)
+        n_fit = int(allm.sum())
+    else:
+        n_fit = int(tr.sum())
+
+    out = head_location(a.run_dir, a.bird, a.head)
+    counts = Counter(y[np.isin(y, head.classes)])
+    meta = dict(bird=a.bird, created=datetime.now().isoformat(timespec='seconds'),
+                head_type='logreg_l2norm_standardized', run_dir=str(E.run_dir.resolve()),
+                checkpoint=str(E.ckpt_path.resolve()), checkpoint_name=E.ckpt_path.name, **E.ckpt_info,
+                task=E.cfg.get('task'), features=E.features, emb_dim=E.emb_dim, context_s=E.context_s,
+                legacy_window=E.legacy, window=E.win, sr=E.sr, n_fft=E.n_fft, hop_length=E.hop,
+                sample_dur=E.cfg.get('sample_dur'), pooling='mean over segment frames', segmentation=sp,
+                label_type=label_type, classes=head.classes,
+                background=(dict(label=bg_lab, min_hz=a.bg_min_hz, alpha=a.bg_alpha, margin_ms=a.bg_margin_ms,
+                                 max_frac=a.bg_max_frac, n_found=n_bg_found) if bg and bg_lab in head.classes else None),
+                class_counts={c: int(counts[c]) for c in head.classes},
+                annotations=[str(Path(p).resolve()) for p in a.annotations], train_dates=a.train_dates,
+                verified_only=a.verified_only, exclude_labels=a.exclude_labels or [],
+                ignored_labels=f'> {IGNORE_LABEL_ABOVE}' if label_type == 'int' else None,
+                n_songs=len(found), n_segments=n_fit, train_files=[f[0] for f in found], C=a.C, balanced=a.balanced,
+                refit_all=bool(not n_test or not a.no_refit), seed=a.seed, metrics=metrics)
+    tmp = out.parent / f'.{out.name}.new-{os.getpid()}'  # everything is written here first, then swapped in
+    shutil.rmtree(tmp, ignore_errors=True)
+    head.save(tmp, meta)
+    json.dump(metrics, open(tmp / 'metrics.json', 'w'), indent=2)
+    if per_class is not None:
+        per_class.to_csv(tmp / 'per_class.csv', index=False)
+    install_head(tmp, out)
+    print(f'head for {a.bird}: {len(head.classes)} labels from {n_fit} segments of {len(found)} songs -> {out} '
+          f'({(time.time() - t0) / 60:.1f} min)', flush=True)
+    return out
+
+
+HEAD_FILES = ('head.json', 'head.npz', 'metrics.json', 'per_class.csv')  # head.json first out, last in
+
+
+def install_head(tmp, out):
+    """Moves the head files written in tmp into out. The previous head's files go to out/head.prev/ (replacing an
+    older backup). head.json leaves first and arrives last, so an interrupted swap leaves no head.json (a clear "no
+    head" error, the files are in head.prev/ and tmp) rather than a head.json that does not match head.npz."""
+    out.mkdir(parents=True, exist_ok=True)
+    old = [f for f in HEAD_FILES if (out / f).exists()]
+    if old:
+        prev = out / 'head.prev'
+        shutil.rmtree(prev, ignore_errors=True)
+        prev.mkdir()
+        for f in old:
+            os.replace(out / f, prev / f)
+        print(f'[WARN] replaced the head in {out} (previous one kept in {prev})', flush=True)
+    for f in reversed(HEAD_FILES):
+        if (tmp / f).exists():
+            os.replace(tmp / f, out / f)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ======================================================================================================================
+# label
+# ======================================================================================================================
+
+def plan_labeling(a, head_dir):
+    """(wavs, output path), checked before any slow work: the days exist and the output may be written."""
+    bdir = bird_dir(a.data_dir, a.bird)
+    wavs = find_wavs(bdir, a.dates)
+    if not wavs:
+        avail = list(list_days(bdir))
+        shown = avail if len(avail) <= 30 else avail[:10] + ['...'] + avail[-10:]
+        raise SystemExit(f'no wav for {a.bird} on --dates {" ".join(a.dates)} under {bdir}; days available: ' +
+                         (f'{len(avail)} from {avail[0]} to {avail[-1]}: {" ".join(shown)}' if avail else 'none'))
+    keep = date_filter(a.dates)
+    asked = [d for d in list_days(bdir) if keep(d)]
+    got = {d for d, _ in wavs}
+    if [d for d in asked if d not in got]:
+        print(f'[WARN] no wav on {[d for d in asked if d not in got]}', flush=True)
+    if a.max_songs:
+        wavs = wavs[:a.max_songs]
+    days = sorted({d for d, _ in wavs})
+    out = Path(a.output) if a.output else (Path(head_dir) / 'labels' /
+                                          f"{a.bird}_head_{days[0]}{f'_to_{days[-1]}' if days[-1] != days[0] else ''}.json")
+    if out.exists() and not a.overwrite:
+        raise SystemExit(f'{out} exists: pass --overwrite (or another --output)')
+    return wavs, out
+
+
+def write_annotation_json(songs, path):
+    """songs: [(day, file_name, segments)] -> {day: [{file_name, human_verified: false, segments}]}, atomically."""
+    out = {}
+    for day, name, segs in sorted(songs, key=lambda s: (s[0] or 'unknown', s[1])):
+        out.setdefault(day or 'unknown', []).append(dict(file_name=name, human_verified=False, segments=segs))
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    with open(tmp, 'w') as f:
+        json.dump(out, f)
+    os.replace(tmp, path)
+
+
+def check_head(a, warn=True) -> Path:
+    """The head to label with: it exists (only --head is looked at when given) and was trained for --bird."""
+    h_dir = find_head(a.run_dir, a.bird, a.head)
+    if h_dir is None:
+        raise SystemExit(f'no head in --head {a.head}' if a.head else
+                         f'no head for bird {a.bird} in {default_head_dir(a.run_dir, a.bird)}: pass --annotations to '
+                         'train one')
+    hb = json.load(open(h_dir / 'head.json')).get('bird')
+    if hb != a.bird and not a.allow_other_bird:
+        raise SystemExit(f'the head in {h_dir} was trained for {hb}, not {a.bird}: pass --allow-other-bird to use it')
+    if hb != a.bird and warn:
+        print(f'[WARN] labelling {a.bird} with the head of {hb} (--allow-other-bird)', flush=True)
+    return h_dir
+
+
+def label_songs(a, wavs=None, out=None) -> Path:
+    t0 = time.time()
+    h_dir = check_head(a)
+    head, meta = SegmentHead.load(h_dir)
+    print(f'head {h_dir}: {head_summary(h_dir)}', flush=True)
+    if wavs is None:
+        wavs, out = plan_labeling(a, h_dir)
+
+    # the head's own encoder
+    ck = Path(meta['checkpoint'])
+    if a.checkpoint and Path(a.checkpoint).name != meta['checkpoint_name']:
+        raise SystemExit(f"head trained on {meta['checkpoint_name']}, not {Path(a.checkpoint).name}: retrain with "
+                         '--annotations or drop --checkpoint')
+    if a.run_dir and Path(a.run_dir).resolve() != Path(meta['run_dir']).resolve():
+        print(f"[WARN] the head was trained on {meta['run_dir']}; using its checkpoint", flush=True)
+    if not ck.is_file():
+        cands = [Path(d) / meta['checkpoint_name'] for d in (a.run_dir, meta['run_dir']) if d]
+        ck = next((c for c in cands if c.is_file()), None)
+        if ck is None:
+            raise SystemExit(f"the head's checkpoint {meta['checkpoint']} was not found")
+    run_dir = ck.parent if (ck.parent / 'config.json').is_file() else Path(a.run_dir or meta['run_dir'])
+    E = load_run_encoder(run_dir, ck, meta['features'], meta.get('context_s'), meta.get('legacy_window', False),
+                         a.device, a.threads)
+    if E.emb_dim != head.W.shape[1]:
+        raise SystemExit(f'encoder dim {E.emb_dim} != head dim {head.W.shape[1]}')
+    sp = seg_params(a, meta)
+    unknown = a.unknown_label
+    if head.label_type == 'int':
+        try:
+            unknown = int(unknown)
+        except ValueError:
+            raise SystemExit(f'--unknown-label {unknown!r} must be an integer: the labels are integers')
+    trained = set(meta.get('train_files', [])) & {p.name for _, p in wavs}
+    if trained:
+        print(f'[WARN] {len(trained)} of the {len(wavs)} songs were used to train the head (in-sample labels)',
+              flush=True)
+    print(f'labelling {len(wavs)} songs of {a.bird} from {len({d for d, _ in wavs})} days, segmentation {sp} -> {out}',
+          flush=True)
+
+    bg_lab = (meta.get('background') or {}).get('label')
+    if bg_lab is not None and bg_lab not in head.classes:
+        bg_lab = None
+    if bg_lab is not None:
+        print(f'background class {bg_lab}: those segments are {"dropped" if a.background_segments == "drop" else "kept"}',
+              flush=True)
+    songs, counts, n_low, n_seg, n_bg = [], Counter(), 0, 0, 0
+    done = set()
+    for n, (i, h, s) in enumerate(iter_songs(E, [p for _, p in wavs], a.num_workers, a.batch_windows), 1):
+        day, path = wavs[i]
+        done.add(i)
+        segs = detect(E, s, sp)
+        out_segs = []
+        if segs:
+            P = head.predict_proba(pool(h, segs))
+            conf, k = P.max(1), P.argmax(1)
+            for (f0, f1), c, j in zip(segs, conf, k):
+                lab = head.cast(head.classes[j])
+                if head.classes[j] == bg_lab:
+                    n_bg += 1
+                    if a.background_segments == 'drop':
+                        continue
+                elif c < a.min_confidence:
+                    n_low += 1
+                    if a.low_confidence == 'drop':
+                        continue
+                    lab = unknown
+                out_segs.append([round(f0 * E.frame_s, 5), round(f1 * E.frame_s, 5), lab, round(float(c), 4)])
+                counts[lab] += 1
+        n_seg += len(out_segs)
+        if out_segs or not a.skip_empty:
+            songs.append((song_date(day, path.name), path.name, out_segs))
+        if n % 25 == 0 or n == len(wavs):
+            el = time.time() - t0
+            print(f'{n}/{len(wavs)} songs, {n_seg} segments | {el / 60:.1f} min | eta {el / n * (len(wavs) - n) / 60:.1f} '
+                  'min', flush=True)
+    write_annotation_json(songs, out)
+    per_day = Counter(d for d, _, sg in songs for _ in sg)
+    print(f'{len(songs)} songs ({len(wavs) - len(done)} unreadable), {n_seg} segments '
+          f'({n_low} below --min-confidence {a.min_confidence}, {a.low_confidence}; '
+          f'{n_bg} called background, {a.background_segments})\n'
+          f'segments per day: {dict(sorted(per_day.items()))}\n'
+          f'top labels: {counts.most_common(10)}', flush=True)
+    print(f'wrote {out}', flush=True)
+    return out
+
+
+# ======================================================================================================================
+# command line
+# ======================================================================================================================
+
+def build_parser():
+    from embed import add_window_args
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--config', default=None, help='JSON with any of the options below (_ instead of -)')
+    g = p.add_argument_group('run')
+    g.add_argument('--run-dir', default=None, help='training run with config.json and the encoder checkpoint')
+    g.add_argument('--checkpoint', default=None, help='default: the best_*.pt in --run-dir')
+    g.add_argument('--bird', default=None, help='bird name: its data folder and its head')
+    g.add_argument('--data-dir', default=None, help='folder of the bird folders (or the bird folder itself)')
+    g.add_argument('--dates', nargs='*', default=[], help='days to label: YYYY-MM-DD or FROM:TO (several allowed)')
+    g.add_argument('--output', default=None,
+                   help='annotation JSON to write (default <head>/labels/<bird>_head_<first>[_to_<last>].json)')
+    g.add_argument('--overwrite', action='store_true', help='replace an existing --output')
+    g.add_argument('--head', default=None,
+                   help='head folder to save to / load from (default <run-dir>/heads/<bird>); when given, the only '
+                        'place a head is looked for')
+    g = p.add_argument_group('train (with --annotations)')
+    g.add_argument('--annotations', nargs='*', default=[], help='annotation JSON(s): train (or retrain) the head')
+    g.add_argument('--train-dates', nargs='*', default=None, help='only the annotated songs of these days')
+    g.add_argument('--verified-only', action='store_true', help='only human-verified songs')
+    g.add_argument('--exclude-labels', nargs='*', default=[], help='labels left out of the head')
+    g.add_argument('--max-train-songs', type=int, default=400, help='random sample of annotated songs; 0 = all')
+    g.add_argument('--test-frac', type=float, default=0.2, help='held-out songs for the scores')
+    g.add_argument('--min-count', type=int, default=10, help='labels with fewer segments are left out')
+    g.add_argument('--C', type=float, default=1.0, help='inverse L2 regularisation of the logistic regression')
+    g.add_argument('--balanced', action='store_true', help='class_weight=balanced')
+    g.add_argument('--no-refit', action='store_true', help='keep the head fitted without the held-out songs')
+    g.add_argument('--no-background', action='store_true', help='no background class in the head')
+    g.add_argument('--bg-label', default='-1', help='label of the background class')
+    g.add_argument('--bg-min-hz', type=float, default=2000.0,
+                   help='background frames have no energy above this frequency (and no annotation)')
+    g.add_argument('--bg-alpha', type=float, default=0.15,
+                   help='"no energy" above --bg-min-hz: below floor + alpha (peak - floor) of that band in the song; '
+                        'lower = stricter')
+    g.add_argument('--bg-margin-ms', type=float, default=10.0,
+                   help='background frames are at least this far from annotated or loud frames')
+    g.add_argument('--bg-max-frac', type=float, default=1.0,
+                   help='at most this many background pieces per segment of the largest label')
+    g.add_argument('--train-only', action='store_true', help='train the head and stop')
+    add_window_args(p)
+    g = p.add_argument_group('label')
+    g.add_argument('--min-confidence', type=float, default=0.0, help='segments below it get --low-confidence')
+    g.add_argument('--low-confidence', choices=['unknown', 'drop'], default='unknown')
+    g.add_argument('--unknown-label', default='999', help='label of low-confidence segments')
+    g.add_argument('--skip-empty', action='store_true', help='leave out songs without any detected segment')
+    g.add_argument('--background-segments', choices=['drop', 'keep'], default='drop',
+                   help='segments the head calls background: left out, or written with the background label')
+    g.add_argument('--max-songs', type=int, default=None, help='only the first N songs (debugging)')
+    g.add_argument('--allow-other-bird', action='store_true', help="label --bird with another bird's --head")
+    g = p.add_argument_group('energy segmentation (default: the head\'s; zero_shot_label.py\'s for a new head)')
+    g.add_argument('--band-hz', type=float, nargs=2, default=None)
+    g.add_argument('--alpha', type=float, default=None, help='threshold between noise floor (0) and peak (1)')
+    g.add_argument('--min-dur-ms', type=float, default=None)
+    g.add_argument('--min-gap-ms', type=float, default=None)
+    g = p.add_argument_group('misc')
+    g.add_argument('--device', default=None, help='cuda if available, else mps, else cpu')
+    g.add_argument('--threads', type=int, default=None)
+    g.add_argument('--num-workers', type=int, default=2)
+    g.add_argument('--batch-windows', type=int, default=64)
+    g.add_argument('--seed', type=int, default=0)
+    return p
+
+
+def parse_args(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    p = build_parser()
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument('--config', default=None)
+    a0, rest = pre.parse_known_args(argv)
+    if a0.config:
+        cfg = json.load(open(a0.config))
+        if not isinstance(cfg, dict):
+            raise SystemExit(f'config {a0.config}: must be a JSON object')
+        cfg.pop('config', None)
+        argv = argv_for(p, 'head_label', {}, cfg) + rest
+    return p.parse_args(argv)
+
+
+def check_dates(specs, flag):
+    """Every day of YYYY-MM-DD / FROM:TO specs is a real calendar date."""
+    for spec in specs or []:
+        for d in str(spec).split(':'):
+            try:
+                if d:
+                    datetime.strptime(d, '%Y-%m-%d')
+            except ValueError:
+                raise SystemExit(f'bad date {d!r} in {flag} {spec!r}: use YYYY-MM-DD or FROM:TO')
+
+
+def main(argv=None):
+    a = parse_args(argv)
+    for k in ('bird', 'data_dir'):
+        if not getattr(a, k):
+            raise SystemExit(f'--{k.replace("_", "-")} is required')
+    if not a.run_dir and not a.head:
+        raise SystemExit('--run-dir (or --head with a trained head) is required')
+    from device_utils import pick_device
+    a.device = pick_device(a.device)
+    labelling = bool(a.dates) and not a.train_only
+    if not a.annotations and not labelling:
+        raise SystemExit('nothing to do: give --dates to label and/or --annotations to train a head')
+    check_dates(a.dates, '--dates'), check_dates(a.train_dates, '--train-dates')
+    if labelling and not a.annotations:
+        check_head(a, warn=False)
+    plan = None
+    if labelling:  # check the days and the output before training
+        plan = plan_labeling(a, head_location(a.run_dir, a.bird, a.head))
+    if a.annotations:
+        a.head = str(train_head(a))
+    if labelling:
+        label_songs(a, *plan)
+
+
+if __name__ == '__main__':
+    main()

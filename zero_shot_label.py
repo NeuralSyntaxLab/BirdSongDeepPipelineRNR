@@ -86,6 +86,15 @@ def energy_segments(spec, sr, n_fft, frame_s, band_hz=(1000, 10000), alpha=0.3, 
     return [(int(s), int(e)) for s, e in merged if e - s >= dur]
 
 
+def embed_song(x, encoder, spec_fn, db_fn, core, ctx, batch_windows=64, legacy=False):
+    """x: 1-D float waveform tensor on the device. Returns (h (T, D) tensor of frame embeddings, s (T, F) numpy
+    per-song min-max dB spectrogram for energy_segments). Shared with head_label.py."""
+    s_db = db_fn(spec_fn(x)[1:].unsqueeze(0))  # (1, F, T) dB
+    s = minmax_normalize(s_db).squeeze(0).T.contiguous()  # (T, F) per song, for the energy segmenter
+    h = encode_windows(encoder, s_db.squeeze(0).T.contiguous(), core, ctx, batch_windows, legacy=legacy)  # (T, D)
+    return h, s.cpu().numpy()
+
+
 def gold_frames(segs, frame_s, T):
     out = []
     for on, off, label in (s[:3] for s in segs):
@@ -252,6 +261,11 @@ def write_json(df, col, path):
 
 # ------------------------------------------------------------------------------------------------------- main
 
+def _pick_device(d):
+    from device_utils import pick_device
+    return pick_device(d)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--run-dir', required=True, help='run with config.json and the encoder checkpoint')
@@ -281,7 +295,8 @@ def main():
     add_window_args(p)
     p.add_argument('--batch-windows', type=int, default=64)
     p.add_argument('--seed', type=int, default=0)
-    p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    p.add_argument('--device', default='auto', type=_pick_device,
+                   help='auto (default): cuda if available, else mps, else cpu')
     a = p.parse_args()
     torch.set_num_threads(min(16, os.cpu_count()))
 
@@ -326,16 +341,14 @@ def main():
     with torch.no_grad():
         for si, (name, is_eval) in enumerate(songs):
             x, _ = librosa.load(files[name], sr=sr, mono=True, res_type='soxr_vhq')
-            s_db = db_fn(spec_fn(torch.from_numpy(x).to(a.device))[1:].unsqueeze(0))  # (1, F, T) dB
-            s = minmax_normalize(s_db).squeeze(0).T.contiguous()  # (T, F) per song, for the energy segmenter
-            h = encode_windows(encoder, s_db.squeeze(0).T.contiguous(), core, ctx, a.batch_windows,
-                               legacy=a.legacy_window)  # (T, D)
+            h, s_np = embed_song(torch.from_numpy(x).to(a.device), encoder, spec_fn, db_fn, core, ctx,
+                                 a.batch_windows, a.legacy_window)
             T = h.shape[0]
             gold = gold_frames(ann[name], frame_s, T) if is_eval else None
             if is_eval and a.oracle_segments:
                 segs = [(f0, f1) for f0, f1, *_ in gold]
             else:
-                segs = energy_segments(s.cpu().numpy(), sr, n_fft, frame_s, a.band_hz, a.alpha,
+                segs = energy_segments(s_np, sr, n_fft, frame_s, a.band_hz, a.alpha,
                                        min_dur_ms=a.min_dur_ms, min_gap_ms=a.min_gap_ms)
             if is_eval:
                 ev_songs[name] = dict(T=T, gold=gold, first_row=len(rows), n=len(segs))
