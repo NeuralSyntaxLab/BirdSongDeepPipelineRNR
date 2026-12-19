@@ -18,7 +18,7 @@
       },
       "RO": {
         "annotations": [
-          "/home/labs/yardenc/vak/data/RO/RO_annotation_RO_nadave_haya_merged_07122026.json"
+          "/home/labs/yardenc/vak/data/RO/RO_annotation_RO_nadave_haya_merged_07122026.backup_before_explorer_export.json"
         ]
       },
       "LR06": {
@@ -28,7 +28,7 @@
       },
       "lbrk219": {
         "annotations": [
-          "/home/labs/yardenc/vak/data/lbrk219/LBRK219__human_verified_nitzan.json"
+          "/home/labs/yardenc/vak/data/lbrk219/LBRK219RT_annotation_nitzan_jun_2026.json"
         ]
       },
       "lb4444": {
@@ -84,7 +84,7 @@
   "training": {
     "train_batch_size": 32,
     "val_batch_size": 4,
-    "optimization_steps": 5000,
+    "optimization_steps": 100000,
     "val_frequency": 500,
     "lr": 0.0005,
     "encoder_lr_scale": 0.5,

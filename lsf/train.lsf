@@ -5,11 +5,11 @@
 #   RUN=configs/runs/cosface_8birds_proj.json EXTRA_ARGS="--pretrained-path logs/ssl_mae/<run>/best_MAE_state_custom_<ts>.pt \
 #     --run-name cosface_8birds_proj_from_mae_patch" bsub -env "all" < lsf/train.lsf
 #BSUB -J "birdsong_train"
-#BSUB -q long-gpu
+#BSUB -q short-gpu
 #BSUB -gpu "num=1:j_exclusive=yes"
 #BSUB -n 8
 #BSUB -R "rusage[mem=4000MB] span[hosts=1]"
-#BSUB -W 10:00
+#BSUB -W 4:00
 #BSUB -o logs/lsf/%J.out
 #BSUB -e logs/lsf/%J.err
 

@@ -480,6 +480,15 @@ def train_head(a) -> Path:
     t0 = time.time()
     label_type = annotation_label_type(a.annotations)
     songs = read_annotations(a.annotations, a.verified_only, a.exclude_labels or [], a.train_dates)
+    if a.merge_labels:
+        mp = {}
+        for spec in a.merge_labels:
+            src, _, dst = spec.partition(':')
+            if not dst:
+                raise SystemExit(f'--merge-labels wants SRC:DST, got {spec!r}')
+            mp[src.strip()] = dst.strip()
+        songs = [(n, b, v, [(on, off, mp.get(l, l)) for on, off, l in sg], d) for n, b, v, sg, d in songs]
+        print(f'merged labels (annotations, before training): {mp}', flush=True)
     if not songs:
         raise SystemExit('no annotated song with segments in --annotations' +
                          (f' on --train-dates {" ".join(a.train_dates)}' if a.train_dates else ''))
@@ -734,7 +743,7 @@ def train_head(a) -> Path:
                               classes=head.cent_classes, eval_quantile=a.novelty_quantile)
                          if head.has_novelty else None),
                 annotations=[str(Path(p).resolve()) for p in a.annotations], train_dates=a.train_dates,
-                verified_only=a.verified_only, exclude_labels=a.exclude_labels or [],
+                verified_only=a.verified_only, exclude_labels=a.exclude_labels or [], merge_labels=a.merge_labels or [],
                 ignored_labels=f'> {IGNORE_LABEL_ABOVE}' if label_type == 'int' else None,
                 n_songs=len(found), n_segments=n_fit, train_files=[f[0] for f in found], C=a.C, balanced=a.balanced,
                 refit_all=bool(not n_test or not a.no_refit), seed=a.seed, metrics=metrics)
@@ -830,6 +839,40 @@ def check_head(a, warn=True) -> Path:
     return h_dir
 
 
+def debounce_segments(segs, max_dur_s, max_gap_s=0.1, max_run=6, min_support=2):
+    """Anti-bouncing: a short run (<= max_run segments, each <= max_dur_s long) of a label that differs from the
+    label on both sides, inside one continuous phrase, is relabelled to the surrounding label: "aaabaa" -> "aaaaaa"
+    unless b is longer than max_dur_s. Continuous = every gap (outlier run included) <= max_gap_s; both flanking
+    runs of the same label need >= min_support segments (also contiguous). segs: [[onset, offset, label, conf], ...]
+    sorted by onset; changed in place. Returns the changed [index, old label]s."""
+    n, changed, i = len(segs), [], 1
+    while i < n - 1:
+        fixed = False
+        for r in range(1, min(max_run, n - 1 - i) + 1):
+            j = i + r
+            lab, run = segs[i - 1][2], segs[i:j]
+            if segs[j][2] != lab or any(x[2] == lab or x[2] != run[0][2] or x[1] - x[0] > max_dur_s for x in run):
+                continue
+            if any(segs[k][0] - segs[k - 1][1] > max_gap_s for k in range(i, j + 1)):
+                continue
+            ls, k = 1, i - 2
+            while k >= 0 and segs[k][2] == lab and segs[k + 1][0] - segs[k][1] <= max_gap_s:
+                ls, k = ls + 1, k - 1
+            rs, k = 1, j + 1
+            while k < n and segs[k][2] == lab and segs[k][0] - segs[k - 1][1] <= max_gap_s:
+                rs, k = rs + 1, k + 1
+            if min(ls, rs) < min_support:
+                continue
+            for k in range(i, j):
+                changed.append([k, segs[k][2]])
+                segs[k][2] = lab
+            i, fixed = j, True
+            break
+        if not fixed:
+            i += 1
+    return changed
+
+
 def label_songs(a, wavs=None, out=None) -> Path:
     t0 = time.time()
     h_dir = check_head(a)
@@ -890,7 +933,7 @@ def label_songs(a, wavs=None, out=None) -> Path:
         print(f'open-set rejection: a segment less similar to its nearest class centroid than the '
               f'{a.novelty_quantile:g} quantile of that class\'s calibration segments is labelled '
               f'"{a.novelty_prefix}<nearest label>"', flush=True)
-    songs, counts, n_low, n_seg, n_bg, n_new = [], Counter(), 0, 0, 0, 0
+    songs, counts, n_low, n_seg, n_bg, n_new, n_deb = [], Counter(), 0, 0, 0, 0, 0
     done = set()
     for n, (i, h, s) in enumerate(iter_songs(E, [p for _, p in wavs], a.num_workers, a.batch_windows), 1):
         day, path = wavs[i]
@@ -918,6 +961,12 @@ def label_songs(a, wavs=None, out=None) -> Path:
                     lab = unknown
                 out_segs.append([round(f0 * E.frame_s, 5), round(f1 * E.frame_s, 5), lab, round(float(c), 4)])
                 counts[lab] += 1
+        if a.debounce_ms and len(out_segs) > 2:
+            for k, old in debounce_segments(out_segs, a.debounce_ms / 1000, a.debounce_gap_ms / 1000,
+                                            a.debounce_max_run, a.debounce_min_support):
+                counts[old] -= 1
+                counts[out_segs[k][2]] += 1
+                n_deb += 1
         n_seg += len(out_segs)
         if out_segs or not a.skip_empty:
             songs.append((song_date(day, path.name), path.name, out_segs))
@@ -929,7 +978,7 @@ def label_songs(a, wavs=None, out=None) -> Path:
     per_day = Counter(d for d, _, sg in songs for _ in sg)
     print(f'{len(songs)} songs ({len(wavs) - len(done)} unreadable), {n_seg} segments '
           f'({n_new} new types (open-set), {n_low} below --min-confidence {a.min_confidence}, {a.low_confidence}; '
-          f'{n_bg} called background, {a.background_segments})\n'
+          f'{n_bg} called background, {a.background_segments}; {n_deb} relabelled by anti-bouncing)\n'
           f'segments per day: {dict(sorted(per_day.items()))}\n'
           f'top labels: {counts.most_common(10)}', flush=True)
     print(f'wrote {out}', flush=True)
@@ -961,6 +1010,8 @@ def build_parser():
     g.add_argument('--train-dates', nargs='*', default=None, help='only the annotated songs of these days')
     g.add_argument('--verified-only', action='store_true', help='only human-verified songs')
     g.add_argument('--exclude-labels', nargs='*', default=[], help='labels left out of the head')
+    g.add_argument('--merge-labels', nargs='*', default=[], metavar='SRC:DST',
+                   help='relabel annotated segments before training, e.g. 231:19 3:11 (SRC becomes DST)')
     g.add_argument('--max-train-songs', type=int, default=400, help='random sample of annotated songs; 0 = all')
     g.add_argument('--test-frac', type=float, default=0.2, help='held-out songs for the scores')
     g.add_argument('--min-count', type=int, default=10, help='labels with fewer segments are left out')
@@ -1004,6 +1055,13 @@ def build_parser():
                         '--novelty-prefix + the nearest label (2 -> "02"). Higher = more segments called new; 0 = off. '
                         'Read at labelling time (no retraining needed); at training only for the held-out scores')
     g.add_argument('--novelty-prefix', default='0', help='prefix of the new-type labels')
+    g.add_argument('--debounce-ms', type=float, default=0.0,
+                   help='anti-bouncing (0 = off): a run of segments each at most this long, labelled differently from '
+                        'the same label on both sides in a continuous phrase, takes that label (aaabaa -> aaaaaa)')
+    g.add_argument('--debounce-gap-ms', type=float, default=100.0, help='largest gap inside a continuous phrase')
+    g.add_argument('--debounce-max-run', type=int, default=6, help='longest outlier run corrected')
+    g.add_argument('--debounce-min-support', type=int, default=2,
+                   help='segments of the surrounding label needed on each side')
     g.add_argument('--skip-empty', action='store_true', help='leave out songs without any detected segment')
     g.add_argument('--background-segments', choices=['drop', 'keep'], default='drop',
                    help='segments the head calls background: left out, or written with the background label')

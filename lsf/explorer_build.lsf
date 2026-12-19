@@ -1,0 +1,26 @@
+#!/bin/bash
+# Build an embedding-explorer dir (segment embeddings + UMAP) on a GPU node, to copy to a weaker machine and view/relabel there
+# (view needs no torch). Submit from the repo root:
+#   mkdir -p logs/lsf && ARGS="--run-dir <run> --checkpoint <ckpt.pt> --annotations <ann.json> --out-dir <dir>" \
+#     bsub -env "all" < lsf/explorer_build.lsf
+#BSUB -J "explorer_build"
+#BSUB -q short-gpu
+#BSUB -gpu "num=1:j_exclusive=yes"
+#BSUB -n 8
+#BSUB -R "rusage[mem=8000MB] span[hosts=1]"
+#BSUB -W 4:00
+#BSUB -o logs/lsf/%J.out
+#BSUB -e logs/lsf/%J.err
+
+set -eo pipefail
+cd "${LS_SUBCWD:?submit this job from the repo root}"
+: "${ARGS:?set ARGS to the embedding_explorer.py build arguments}"
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate /home/labs/yardenc/karby/.conda/envs/birdsong_ssl
+export PYTHONUNBUFFERED=1 MPLBACKEND=Agg OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+unset DISPLAY
+
+echo "$(date +%T) host $(hostname), job ${LSB_JOBID}, args: ${ARGS}"
+nvidia-smi -L || true
+python -u visualization_tools/embedding_explorer.py build ${ARGS}
+echo "$(date +%T) finished"

@@ -1,0 +1,44 @@
+#!/bin/bash
+# Auto-annotate a bird's songs: segment -> embed with a CosFace checkpoint -> classify with the bird's head -> annotation JSON.
+# Submit from the repo root. Required variables:
+#   DATA_DIR    folder holding the bird folders (<DATA_DIR>/<BIRD>/<day folder>/*.wav), or the bird folder itself
+#   BIRD        bird name
+#   CHECKPOINT  CosFace checkpoint (.pt) inside its run dir (the run dir, with config.json, is its folder)
+#   DATES       days to annotate, space separated: YYYY-MM-DD or FROM:TO
+# Optional:
+#   ANNOTATIONS space-separated annotation JSON(s) to train/retrain the bird's head first (else <run-dir>/heads/<BIRD> must exist)
+#   OUTPUT      annotation JSON to write (default <run-dir>/heads/<BIRD>/labels/<BIRD>_head_<dates>.json)
+#   EXTRA_ARGS  more head_label.py arguments, e.g. "--min-confidence 0.6 --overwrite"
+# Example:
+#   mkdir -p logs/lsf && DATA_DIR=/home/labs/yardenc/karby/data BIRD=RO \
+#     CHECKPOINT=logs/cosface/<run>/best_*.pt DATES="2026-11-18 2026-11-28:2026-12-07" \
+#     ANNOTATIONS=annotations/RO_annotation_merged.json bsub -env "all" < lsf/auto_annotate.lsf
+#BSUB -J "auto_annotate"
+#BSUB -q short-gpu
+#BSUB -gpu "num=1:j_exclusive=yes"
+#BSUB -n 8
+#BSUB -R "rusage[mem=4000MB] span[hosts=1]"
+#BSUB -W 4:00
+#BSUB -o logs/lsf/%J.out
+#BSUB -e logs/lsf/%J.err
+
+set -eo pipefail
+cd "${LS_SUBCWD:?submit this job from the repo root}"
+: "${DATA_DIR:?set DATA_DIR}" "${BIRD:?set BIRD}" "${CHECKPOINT:?set CHECKPOINT}" "${DATES:?set DATES}"
+CHECKPOINT=$(ls $CHECKPOINT | head -n1)   # allows a glob such as logs/cosface/<run>/best_*.pt
+[ -f "$CHECKPOINT" ] || { echo "checkpoint not found: $CHECKPOINT" >&2; exit 1; }
+RUN_DIR=$(dirname "$CHECKPOINT")
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate /home/labs/yardenc/karby/.conda/envs/birdsong_ssl
+export PYTHONUNBUFFERED=1 MPLBACKEND=Agg
+export OMP_NUM_THREADS="${LSB_DJOB_NUMPROC:-4}" MKL_NUM_THREADS="${LSB_DJOB_NUMPROC:-4}"
+unset DISPLAY
+
+ARGS=(--run-dir "$RUN_DIR" --checkpoint "$CHECKPOINT" --bird "$BIRD" --data-dir "$DATA_DIR" --dates $DATES)
+[ -n "${ANNOTATIONS:-}" ] && ARGS+=(--annotations $ANNOTATIONS)
+[ -n "${OUTPUT:-}" ] && ARGS+=(--output "$OUTPUT")
+
+echo "$(date +%T) host $(hostname), job ${LSB_JOBID}: ${ARGS[*]} ${EXTRA_ARGS:-}"
+nvidia-smi -L || true
+python -u head_label.py "${ARGS[@]}" ${EXTRA_ARGS:-}
+echo "$(date +%T) finished"
