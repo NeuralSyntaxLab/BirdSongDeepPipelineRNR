@@ -26,8 +26,10 @@ class MLPRNN(nn.Module):
     def forward(self, x):
         self.rnn.flatten_parameters()
         x = self.mlp(x)
-        with torch.autocast(device_type=x.device.type, enabled=False):  # LSTM in float32 on any device
-            x = x.float().contiguous()
+        # LSTM outside autocast, in its weights' dtype: float32 for training and fp32 inference, float16 when the
+        # whole encoder was cast to half for inference (embed.load_encoder on mps)
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            x = x.to(self.rnn.weight_ih_l0.dtype).contiguous()
             x, _ = self.rnn(x)
         return self.downsample(x)
 
@@ -41,6 +43,7 @@ class RMREncoder(nn.Module):
         self.layers = nn.ModuleList([MLPRNN(hidden_dim, hidden_dim, dropout) for _ in range(num_layers - 1)])
 
     def forward(self, x):
+        x = x.to(self.first_layer.mlp[1].weight.dtype)  # no-op in float32; float16 input for a half encoder
         x = self.first_layer(x)
         for l in self.layers:
             x = l(x) + x

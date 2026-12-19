@@ -16,12 +16,17 @@ Two stages, one command:
          have no energy above --bg-min-hz (2000 Hz: quiet or low-frequency only, so an unannotated syllable is not
          taken for background), at least --bg-margin-ms from both; the pieces get the lengths of the annotated
          syllables, and there are at most --bg-max-frac times as many as segments of the largest label.
+         Learned segmenter (default; --segmenter energy for none): a per-frame "inside a syllable" / "gap" classifier
+         on the same frame embeddings (frame_segmenter.py), fitted on most training songs, its decoding tuned on the
+         rest (--seg-val-frac) and scored with the energy segmenter on the held-out songs (metrics seg_learned_* /
+         seg_energy_*); saved as segmenter.npz, used by labelling in place of the energy segmenter.
          Retraining replaces the head (the previous one is kept in head.prev/). Training pools the annotated
          segments over frames [floor(onset), ceil(offset) + 1) like embed.py / zero_shot_label.gold_frames; labelling
          pools the detected segments over their frames [f0, f1) as zero_shot_label.py does.
   label  find the bird's wavs under <data-dir>/<bird>/<day folder>/... for --dates (day folders named 2026-09-15 or
-         RO_2026-09-15; no_song/ and ._ files are skipped), segment every song with the energy segmenter of
-         zero_shot_label.py, classify each segment with the head and write an annotation JSON in the lab's format:
+         RO_2026-09-15; no_song/ and ._ files are skipped), segment every song with the head's learned segmenter (or,
+         for a head without one or with --segmenter energy, the energy segmenter of zero_shot_label.py), classify
+         each segment with the head and write an annotation JSON in the lab's format:
            {"2026-11-18": [{"file_name": "...wav", "human_verified": false,
                             "segments": [[onset_s, offset_s, label, confidence], ...]}, ...]}
          Without --annotations the head is found by bird name in <run-dir>/heads/<bird>/ (only --head when it is
@@ -67,6 +72,7 @@ REPO = Path(__file__).resolve().parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from frame_segmenter import FrameSegmenter, frame_targets, seg_scores
 from visualization_tools.embedding_explorer import (DATE_RE, _as_label_type, argv_for, date_filter, is_hidden,
                                                      read_annotations, song_date)
 
@@ -181,7 +187,9 @@ def head_summary(head_dir) -> str:
     if met.get('e2e_acc') is not None:
         acc += f", end-to-end {met['e2e_acc']:.2f}"
     bg = f" (+ background {m['background']['label']})" if m.get('background') else ''
-    return (f"trained {m.get('created', '?')[:16].replace('T', ' ')} | {len(m.get('classes', []))} labels{bg} | {acc} | "
+    sg = (m.get('segmenter') or {}).get('type', 'energy')
+    return (f"trained {m.get('created', '?')[:16].replace('T', ' ')} | {len(m.get('classes', []))} labels{bg} | "
+            f"{sg} segmenter | {acc} | "
             f"{m.get('n_songs', '?')} songs | step {m.get('step', '?')} {m.get('features', '')}")
 
 
@@ -314,7 +322,7 @@ def load_run_encoder(run_dir, checkpoint, features, context_s, legacy, device, t
     from types import SimpleNamespace
     import torch
     from torchaudio.transforms import Spectrogram, AmplitudeToDB
-    from embed import load_encoder
+    from embed import encoder_precision, load_encoder
     from data.windowing import window_frames, window_info
 
     run_dir = Path(run_dir)
@@ -326,7 +334,7 @@ def load_run_encoder(run_dir, checkpoint, features, context_s, legacy, device, t
         if not best:
             raise SystemExit(f'no best_*.pt in {run_dir}: pass --checkpoint')
         ckpt_path = best[0]
-    key = (str(ckpt_path.resolve()), features, context_s, legacy, device)
+    key = (str(ckpt_path.resolve()), features, context_s, legacy, device, encoder_precision(device))
     if key in _ENCODERS:
         return _ENCODERS[key]
     torch.set_num_threads(threads or min(16, os.cpu_count()))
@@ -360,7 +368,26 @@ def iter_songs(E, paths, num_workers=2, batch_windows=64):
             print(f'[WARN] skipped unreadable or too short song {paths[i]}: {x if isinstance(x, str) else len(x)}',
                   flush=True)
             continue
-        h, s = embed_song(x.to(E.device), E.encoder, E.spec_fn, E.db_fn, E.core, E.ctx, batch_windows, E.legacy)
+        try:
+            h, s = embed_song(x.to(E.device), E.encoder, E.spec_fn, E.db_fn, E.core, E.ctx, batch_windows, E.legacy)
+        except RuntimeError as e:  # a very long song can exhaust GPU memory: retry with small batches
+            if 'out of memory' not in str(e):
+                raise
+            import torch
+            if hasattr(torch, 'mps') and str(E.device).startswith('mps'):
+                torch.mps.empty_cache()
+            print(f'[WARN] out of memory on {paths[i]} ({len(x) / E.sr:.0f} s): retrying with batch_windows=2',
+                  flush=True)
+            try:
+                h, s = embed_song(x.to(E.device), E.encoder, E.spec_fn, E.db_fn, E.core, E.ctx, 2, E.legacy)
+            except RuntimeError as e2:
+                if 'out of memory' not in str(e2):
+                    raise
+                if str(E.device).startswith('mps'):
+                    import torch
+                    torch.mps.empty_cache()
+                print(f'[WARN] skipped {paths[i]}: too long for GPU memory', flush=True)
+                continue
         yield i, h.cpu().numpy(), s
 
 
@@ -481,15 +508,61 @@ def train_head(a) -> Path:
     is_test[rng.choice(len(found), n_test, replace=False)] = True
     if not n_test:
         print('[WARN] fewer than 5 songs (or --test-frac 0): no held-out evaluation', flush=True)
+    # learned segmenter (frame_segmenter.py): fitted on the "fit" songs, its decoding tuned on the "val" songs (both are
+    # training songs of the head), scored on the held-out songs. The songs are embedded in that order (fit, val,
+    # test), so the segmenter is fitted as soon as the fit songs are done and no embedding has to be kept.
+    learned = a.segmenter != 'energy'
+    is_val = np.zeros(len(found), bool)
+    if learned:
+        tr_idx = np.flatnonzero(~is_test)
+        n_val = int(round(a.seg_val_frac * len(tr_idx))) if len(tr_idx) >= 4 else 0
+        is_val[rng.choice(tr_idx, n_val, replace=False)] = True
+        order = np.r_[np.flatnonzero(~is_test & ~is_val), np.flatnonzero(is_val), np.flatnonzero(is_test)]
+        found, is_test, is_val = [found[k] for k in order], is_test[order], is_val[order]
+        print(f'learned segmenter: fitted on {int((~is_test & ~is_val).sum())} songs, decoding tuned on '
+              f'{int(is_val.sum())}, scored on the {n_test} held-out songs', flush=True)
 
     E = load_run_encoder(a.run_dir, a.checkpoint, a.features, a.context_s, a.legacy_window, a.device, a.threads)
     sp = seg_params(a)
     X, y, song_of, ev = [], [], [], []  # ev: per test song (gold frame labels, detected ranges, their embeddings)
     syl_len = []  # frame lengths of the annotated segments: the background pieces get the same lengths
     Xd, yd, dsong_of = [], [], []  # detected segments with their majority annotated label (open-set calibration)
+    SX, SY, seg_val, seg_test, seg, seg_info = [], [], [], [], None, None  # learned segmenter
+
+    def fit_segmenter():
+        nonlocal seg, seg_info
+        if not SX:
+            return
+        Xf, Yf = np.concatenate(SX).astype(np.float32), np.concatenate(SY)
+        SX.clear(), SY.clear()
+        if Yf.min() == Yf.max():
+            print('[WARN] segmenter frames are all one class: using the energy segmenter', flush=True)
+            return
+        t1 = time.time()
+        seg = FrameSegmenter.fit(Xf, Yf, hidden=a.seg_hidden, seed=a.seed)
+        seg_info = dict(n_fit_frames=int(len(Yf)), inside_frac=float(Yf.mean()))
+        print(f'segmenter fitted on {len(Yf)} frames ({Yf.mean():.2f} inside) in {time.time() - t1:.0f} s', flush=True)
+
+    def tune_segmenter():
+        nonlocal seg_val
+        if seg is not None and seg_val and 'chosen' not in seg_info:
+            seg_info.update(seg.tune(seg_val))
+            print(f"segmenter decoding {seg_info['chosen']}: {seg_info['val_clean_1to1']:.3f} of the val syllables cut "
+                  f"cleanly (default decoding {seg_info['val_clean_1to1_default_decoding']:.3f})", flush=True)
+            seg_val = []
+
     for n, (i, h, s) in enumerate(iter_songs(E, [wavs[f[0]] for f in found], a.num_workers, a.batch_windows), 1):
         T = h.shape[0]
         gold = gold_frames(found[i][3], E.frame_s, T)
+        phase = 'test' if is_test[i] else 'val' if is_val[i] else 'fit'
+        if learned and phase == 'fit':
+            k = rng.choice(T, min(T, a.seg_frames_per_song), replace=False)
+            SX.append(h[k].astype(np.float16))
+            SY.append(frame_targets([sg[:2] for sg in found[i][3]], E.frame_s, T, a.seg_shrink)[k])
+        elif learned and seg is None and SX:
+            fit_segmenter()
+        if learned and phase == 'test':
+            tune_segmenter()
         keep = [(f0, f1, lab) for f0, f1, lab, *_ in gold if not ignored(lab)]
         if keep:
             X.append(pool(h, [(f0, f1) for f0, f1, _ in keep]))
@@ -505,7 +578,14 @@ def train_head(a) -> Path:
         gl = np.full(T, '', dtype=object)
         for f0, f1, lab, *_ in gold:
             gl[f0:f1] = lab
-        segs = detect(E, s, sp)
+        gold_ff = [(f0, f1) for f0, f1, *_ in gold]
+        if seg is not None and phase == 'val':
+            seg_val.append((seg.proba(h), gold_ff))
+        segs = seg.segments(h) if seg is not None else detect(E, s, sp)
+        if phase == 'test':
+            seg_test.append(((segs if seg is not None else None), detect(E, s, sp), gold_ff, T))
+        if learned and phase == 'fit':
+            segs = []  # the calibration set comes from the songs the learned segmenter cut (val and test)
         Hd = pool(h, segs) if segs else np.zeros((0, h.shape[1]), np.float32)
         # detected segments mostly covered by one annotated label: the open-set calibration set
         for (f0, f1), hd in zip(segs, Hd):
@@ -519,6 +599,15 @@ def train_head(a) -> Path:
             print(f'{n}/{len(found)} songs embedded, {len(y)} segments | {el / 60:.1f} min', flush=True)
     if not X:
         raise SystemExit('no usable annotated segment (all labels ignored or excluded?)')
+    if learned and seg is None:  # every song was a fit song (no val / test songs)
+        fit_segmenter()
+    tune_segmenter()
+    if seg is not None and seg_test:
+        seg_info['test'] = {'learned': seg_scores([(d, g, T) for d, _, g, T in seg_test if d is not None]),
+                            'energy': seg_scores([(e, g, T) for _, e, g, T in seg_test])}
+        print('segmentation of the held-out songs: ' + '; '.join(
+            f"{k} clean {v['clean_1to1']:.3f} merged {v['merged']:.3f} split {v['split']:.3f} missed {v['missed']:.3f}"
+            for k, v in seg_info['test'].items()), flush=True)
     X, y, song_of = np.concatenate(X), np.asarray(y, dtype=object), np.asarray(song_of)
     Xd = np.stack(Xd) if Xd else np.zeros((0, X.shape[1]), np.float32)
     yd, dtest = np.asarray(yd, dtype=object).astype(str), is_test[np.asarray(dsong_of, dtype=np.int64)]
@@ -608,6 +697,10 @@ def train_head(a) -> Path:
                                if e_true else None) if bg and bg_lab in head.classes else {}),
                        seg_frame_precision=float(prec), seg_frame_recall=float(rec),
                        seg_frame_f1=float(2 * prec * rec / max(prec + rec, 1e-9)))
+        if seg_test:  # syllable-level segmentation scores (frame_segmenter.seg_scores) of each segmenter
+            for name, sc in ((seg_info or {}).get('test') or
+                             {'energy': seg_scores([(e, g, T) for _, e, g, T in seg_test])}).items():
+                metrics.update({f'seg_{name}_{k}': v for k, v in sc.items() if not k.startswith('n_')})
         print('held-out ' + ', '.join(f'{k} {v:.3f}' if isinstance(v, float) else f'{k} {v}'
                                       for k, v in metrics.items()), flush=True)
     if not n_test or not a.no_refit:
@@ -626,13 +719,17 @@ def train_head(a) -> Path:
                 task=E.cfg.get('task'), features=E.features, emb_dim=E.emb_dim, context_s=E.context_s,
                 legacy_window=E.legacy, window=E.win, sr=E.sr, n_fft=E.n_fft, hop_length=E.hop,
                 sample_dur=E.cfg.get('sample_dur'), pooling='mean over segment frames', segmentation=sp,
+                segmenter=(dict(type='learned', decode=seg.dp, hidden=int(seg.W1.shape[1]), shrink=a.seg_shrink,
+                                frames_per_song=a.seg_frames_per_song, **seg_info) if seg is not None
+                           else dict(type='energy')),
                 label_type=label_type, classes=head.classes,
                 background=(dict(label=bg_lab, min_hz=a.bg_min_hz, alpha=a.bg_alpha, margin_ms=a.bg_margin_ms,
                                  envelope=a.bg_envelope, topk=a.topk_bg,
                                  max_frac=a.bg_max_frac, n_found=n_bg_found) if bg and bg_lab in head.classes else None),
                 class_counts={c: int(counts[c]) for c in head.classes},
                 novelty=(dict(space='standardised features, L2-normalised; cosine to class centroids',
-                              calibration='energy-detected segments mostly covered by one annotated label',
+                              calibration=f"{'learned' if seg is not None else 'energy'}-detected segments mostly "
+                                          'covered by one annotated label',
                               n_calibration=int(len(head.nov_sim)),
                               classes=head.cent_classes, eval_quantile=a.novelty_quantile)
                          if head.has_novelty else None),
@@ -644,6 +741,8 @@ def train_head(a) -> Path:
     tmp = out.parent / f'.{out.name}.new-{os.getpid()}'  # everything is written here first, then swapped in
     shutil.rmtree(tmp, ignore_errors=True)
     head.save(tmp, meta)
+    if seg is not None:
+        seg.save(tmp)
     json.dump(metrics, open(tmp / 'metrics.json', 'w'), indent=2)
     if per_class is not None:
         per_class.to_csv(tmp / 'per_class.csv', index=False)
@@ -653,7 +752,7 @@ def train_head(a) -> Path:
     return out
 
 
-HEAD_FILES = ('head.json', 'head.npz', 'metrics.json', 'per_class.csv')  # head.json first out, last in
+HEAD_FILES = ('head.json', 'head.npz', 'segmenter.npz', 'metrics.json', 'per_class.csv')  # head.json first out, last in
 
 
 def install_head(tmp, out):
@@ -757,6 +856,12 @@ def label_songs(a, wavs=None, out=None) -> Path:
     if E.emb_dim != head.W.shape[1]:
         raise SystemExit(f'encoder dim {E.emb_dim} != head dim {head.W.shape[1]}')
     sp = seg_params(a, meta)
+    seg = None
+    if a.segmenter != 'energy' and (meta.get('segmenter') or {}).get('type') == 'learned':
+        seg = FrameSegmenter.load(h_dir, meta['segmenter'].get('decode'))
+    if a.segmenter == 'learned' and seg is None:
+        raise SystemExit(f'the head in {h_dir} has no learned segmenter: retrain it with --annotations, or use '
+                         '--segmenter energy')
     unknown = a.unknown_label
     if head.label_type == 'int':
         try:
@@ -767,8 +872,8 @@ def label_songs(a, wavs=None, out=None) -> Path:
     if trained:
         print(f'[WARN] {len(trained)} of the {len(wavs)} songs were used to train the head (in-sample labels)',
               flush=True)
-    print(f'labelling {len(wavs)} songs of {a.bird} from {len({d for d, _ in wavs})} days, segmentation {sp} -> {out}',
-          flush=True)
+    print(f'labelling {len(wavs)} songs of {a.bird} from {len({d for d, _ in wavs})} days, segmentation '
+          f"{('learned ' + str(seg.dp)) if seg is not None else ('energy ' + str(sp))} -> {out}", flush=True)
 
     bg_lab = (meta.get('background') or {}).get('label')
     if bg_lab is not None and bg_lab not in head.classes:
@@ -790,7 +895,7 @@ def label_songs(a, wavs=None, out=None) -> Path:
     for n, (i, h, s) in enumerate(iter_songs(E, [p for _, p in wavs], a.num_workers, a.batch_windows), 1):
         day, path = wavs[i]
         done.add(i)
-        segs = detect(E, s, sp)
+        segs = seg.segments(h) if seg is not None else detect(E, s, sp)
         out_segs = []
         if segs:
             H = pool(h, segs)
@@ -879,6 +984,14 @@ def build_parser():
                    help='background frames are at least this far from annotated or loud frames')
     g.add_argument('--bg-max-frac', type=float, default=1.0,
                    help='at most this many background pieces per segment of the largest label')
+    g.add_argument('--seg-val-frac', type=float, default=0.15,
+                   help='learned segmenter: share of the training songs its decoding is tuned on')
+    g.add_argument('--seg-frames-per-song', type=int, default=1000,
+                   help='learned segmenter: random frames per song it is fitted on')
+    g.add_argument('--seg-hidden', type=int, default=256, help='learned segmenter: hidden units')
+    g.add_argument('--seg-shrink', type=int, default=1,
+                   help='learned segmenter: annotated segments are shrunk by this many frames per side for its '
+                        'targets, so touching syllables are separated by gap frames')
     g.add_argument('--train-only', action='store_true', help='train the head and stop')
     add_window_args(p)
     g = p.add_argument_group('label')
@@ -896,6 +1009,11 @@ def build_parser():
                    help='segments the head calls background: left out, or written with the background label')
     g.add_argument('--max-songs', type=int, default=None, help='only the first N songs (debugging)')
     g.add_argument('--allow-other-bird', action='store_true', help="label --bird with another bird's --head")
+    g = p.add_argument_group('segmentation')
+    g.add_argument('--segmenter', choices=['learned', 'energy'], default=None,
+                   help='training: learned (default) also fits a per-frame syllable/gap classifier on the encoder '
+                        "(frame_segmenter.py), energy does not; labelling: default the head's (learned if it has one), "
+                        'energy forces the energy segmenter')
     g = p.add_argument_group('energy segmentation (default: the head\'s; zero_shot_label.py\'s for a new head)')
     g.add_argument('--band-hz', type=float, nargs=2, default=None)
     g.add_argument('--alpha', type=float, default=None, help='threshold between noise floor (0) and peak (1)')

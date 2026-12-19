@@ -56,6 +56,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
 from collections import OrderedDict
@@ -146,15 +147,17 @@ def to_db_unit(p: np.ndarray, top_db: float = 80.0) -> np.ndarray:
 class WavFiles:
     """Map-style dataset of whole recordings resampled to the run's sr (module level: picklable for workers)."""
 
-    def __init__(self, paths, sr):
+    def __init__(self, paths, sr, todo=None):
         self.paths, self.sr = paths, sr
+        self.todo = list(range(len(paths))) if todo is None else list(todo)  # file indices still to embed
 
     def __len__(self):
-        return len(self.paths)
+        return len(self.todo)
 
-    def __getitem__(self, i):
+    def __getitem__(self, k):
         import librosa
         import torch
+        i = self.todo[k]
         x, _ = librosa.load(self.paths[i], sr=self.sr, mono=True, res_type='soxr_vhq')
         return i, torch.from_numpy(x)
 
@@ -275,9 +278,39 @@ def build_embeddings(a):
 
     with torch.no_grad():
         dim = encoder(torch.zeros(1, 8, cfg['input_dim'], device=a.device)).shape[-1]
-    emb = np.lib.format.open_memmap(out / 'emb.npy', mode='w+', dtype=np.float16, shape=(n_seg, dim))
+    # ---- resume: emb.npy is flushed and progress.npz written every --checkpoint-every files ------------------------
+    import hashlib
+    sig = hashlib.md5(json.dumps([list(files.audio_file), [len(s[3]) for s in found], str(ckpt_path), a.features,
+                                  a.legacy_window, a.context_s, int(dim)]).encode()).hexdigest()
+    prog_path, emb_path = out / 'progress.npz', out / 'emb.npy'
     feats = np.full((n_seg, len(FEATURES)), np.nan, np.float32)
     valid = np.zeros(n_seg, bool)
+    done = np.zeros(len(found), bool)
+    resumed = False
+    if prog_path.exists() and emb_path.exists() and not a.no_resume:
+        try:
+            pg = np.load(prog_path, allow_pickle=False)
+            if str(pg['sig']) == sig and pg['valid'].shape == valid.shape:
+                feats, valid, done = pg['feats'], pg['valid'], pg['done']
+                emb = np.lib.format.open_memmap(emb_path, mode='r+')
+                resumed = emb.shape == (n_seg, dim)
+        except Exception as e:
+            print(f'could not resume ({e}); starting over', flush=True)
+        if not resumed:
+            feats = np.full((n_seg, len(FEATURES)), np.nan, np.float32)
+            valid = np.zeros(n_seg, bool)
+            done = np.zeros(len(found), bool)
+    if not resumed:
+        emb = np.lib.format.open_memmap(emb_path, mode='w+', dtype=np.float16, shape=(n_seg, dim))
+    todo = np.flatnonzero(~done)
+    if resumed:
+        print(f'resuming: {int(done.sum())}/{len(found)} files already embedded', flush=True)
+
+    def save_progress():
+        emb.flush()
+        tmp = out / 'progress.tmp.npz'
+        np.savez(tmp, feats=feats, valid=valid, done=done, sig=sig)
+        os.replace(tmp, prog_path)  # atomic: a crash mid-write leaves the previous checkpoint intact
     freqs_khz = torch.arange(1, n_fft // 2 + 1, device=a.device, dtype=torch.float32) * sr / n_fft / 1000
     band_lo, band_hi = a.feature_band_khz[0], a.feature_band_khz[1] if len(a.feature_band_khz) > 1 else sr / 2000
     band = (freqs_khz >= band_lo) & (freqs_khz <= band_hi)  # acoustic features ignore low-frequency hum
@@ -290,15 +323,19 @@ def build_embeddings(a):
 
     from torchaudio.transforms import Spectrogram
     spec_fn = Spectrogram(n_fft=n_fft, hop_length=hop, power=2).to(a.device)
-    loader = DataLoader(WavFiles(list(files.audio_file), sr), batch_size=None, num_workers=a.num_workers,
+    loader = DataLoader(WavFiles(list(files.audio_file), sr, todo), batch_size=None, num_workers=a.num_workers,
                         prefetch_factor=2 if a.num_workers else None, persistent_workers=False)
     t0, enc_frames, all_frames = time.time(), 0, 0
+    n_todo = len(todo)
     for n, (i, x) in enumerate(loader, 1):
+        if a.checkpoint_every and n % a.checkpoint_every == 0:
+            save_progress()  # covers files 1..n-1: file n is only marked done below, after its rows are written
         p = spec_fn(x.to(a.device))[1:]  # (F, T) power, no DC
         s_db = 10 * torch.log10(p.clamp_min(1e-10))
         s_db = torch.maximum(s_db, s_db.max() - 80).T.contiguous()  # (T, F), as AmplitudeToDB(top_db=80)
         T = s_db.shape[0]
         lo, hi = starts[i], starts[i + 1]
+        done[i] = True
         f0 = np.floor(onset[lo:hi] * sr / hop).astype(np.int64)  # same frame rule (and float ops) as embed.py
         f1 = np.minimum(np.ceil(offset[lo:hi] * sr / hop).astype(np.int64) + 1, T)
         ok = f1 > f0
@@ -333,12 +370,13 @@ def build_embeddings(a):
                              went.mean().item(),
                              10 * math.log10(spec.mean().item())]
             valid[lo + j] = True
-        if n % 50 == 0 or n == len(files):
+        if n % 50 == 0 or n == n_todo:
             el = time.time() - t0
-            print(f'{n}/{len(files)} files | {valid.sum()} segments | encoded {enc_frames / max(all_frames, 1):.0%} '
-                  f'of frames | {el / 60:.1f} min | eta {el / n * (len(files) - n) / 60:.1f} min', flush=True)
+            print(f'{int(done.sum())}/{len(files)} files | {valid.sum()} segments | encoded {enc_frames / max(all_frames, 1):.0%} '
+                  f'of frames | {el / 60:.1f} min | eta {el / n * (n_todo - n) / 60:.1f} min', flush=True)
     emb.flush()
     del emb
+    prog_path.unlink(missing_ok=True)  # finished: the checkpoint is redundant
 
     seg = pd.DataFrame(dict(file_idx=file_idx, seg_idx=seg_idx, onset_s=onset, offset_s=offset, label=label,
                             valid=valid))
@@ -362,7 +400,7 @@ def build_embeddings(a):
 # ======================================================================================================================
 
 def project(out, method='umap', n_neighbors=15, min_dist=0.1, metric='cosine', fit_max=100_000, chunk=50_000,
-            seed=0):
+            seed=0, labels=None):
     """Standardise -> PCA(50) -> UMAP/t-SNE/PCA, the recipe of visualize_results.py. Scaler, PCA and UMAP are fitted
     on at most fit_max random segments and every segment is then transformed in chunks, so memory is bounded by
     fit_max x D whatever the number of segments."""
@@ -371,8 +409,19 @@ def project(out, method='umap', n_neighbors=15, min_dist=0.1, metric='cosine', f
 
     out = Path(out)
     emb = np.load(out / 'emb.npy', mmap_mode='r')
-    seg = pd.read_csv(out / 'segments.csv', usecols=['valid'])
-    idx = np.flatnonzero(seg.valid.to_numpy())
+    seg = pd.read_csv(out / 'segments.csv', usecols=['valid', 'label', 'file_idx', 'onset_s'], dtype={'label': str})
+    ok = seg.valid.to_numpy()
+    if labels:  # only these syllable types (labels as currently relabelled in the viewer) are projected
+        lab = seg.label.astype(str).to_numpy().copy()
+        files = pd.read_csv(out / 'files.csv', dtype={'file_name': str})
+        ed = read_relabels(out / RELABELS, files.file_name.to_numpy()[seg.file_idx.to_numpy()], seg.onset_s.to_numpy())
+        if len(ed):
+            lab[ed.row.to_numpy()] = ed.new_label.to_numpy()
+        ok = ok & np.isin(lab, [str(l) for l in labels])
+        if not (out / 'coords_all.npy').exists() and (out / 'coords.npy').exists():
+            shutil.copy(out / 'coords.npy', out / 'coords_all.npy')  # keep the all-labels projection
+        print(f'projecting only labels {labels}: {ok.sum()} segments', flush=True)
+    idx = np.flatnonzero(ok)
     rng = np.random.default_rng(seed)
     fit = np.sort(rng.choice(idx, min(len(idx), fit_max), replace=False))
     t0 = time.time()
@@ -1426,6 +1475,9 @@ def main():
     b.add_argument('--out-dir', default=None, help='default: <run-dir>/explorer/<birds>_step<N>[_win..]_n<max>')
     b.add_argument('--batch-windows', type=int, default=32, help='windows per forward pass (memory vs speed)')
     b.add_argument('--num-workers', type=int, default=2, help='audio-loading processes')
+    b.add_argument('--checkpoint-every', type=int, default=200,
+                   help='flush emb.npy and save progress.npz every N files so a crash can resume (0 = never)')
+    b.add_argument('--no-resume', action='store_true', help='ignore any progress.npz and start from scratch')
     b.add_argument('--threads', type=int, default=None, help='torch CPU threads (default: torch default)')
     b.add_argument('--device', default=None, help='cuda / cpu / mps (default: cuda if available, else mps, else cpu)')
     add_projection_args(b)
@@ -1433,6 +1485,9 @@ def main():
 
     pr = sub.add_parser('project', help='re-run the 2-D projection of an existing explorer dir')
     pr.add_argument('explorer_dir')
+    pr.add_argument('--labels', nargs='*', default=None,
+                    help='project only these syllable labels (others get no coordinates and are not shown); '
+                         'the previous projection is kept as coords_all.npy')
     add_projection_args(pr)
 
     v = sub.add_parser('view', help='open the interactive plot of an explorer dir')
@@ -1477,7 +1532,8 @@ def run(cmd, a):
         project(out, a.projection, a.n_neighbors, a.min_dist, a.metric, a.fit_max, seed=a.seed)
         return out
     if cmd == 'project':
-        project(a.explorer_dir, a.projection, a.n_neighbors, a.min_dist, a.metric, a.fit_max, seed=a.seed)
+        project(a.explorer_dir, a.projection, a.n_neighbors, a.min_dist, a.metric, a.fit_max, seed=a.seed,
+                labels=a.labels)
     elif cmd == 'export':
         print(export_relabels(a.explorer_dir, a.annotations, a.out_dir))
     else:
