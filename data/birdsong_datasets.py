@@ -5,6 +5,7 @@ __version__ = "1.0.0"
 import math
 import random
 import librosa
+import soundfile as sf
 import numpy as np
 import pandas as pd
 import torch
@@ -221,17 +222,31 @@ class SSLDataset(Dataset):
         self.num_samples = int(sample_dur * sr)
         self.size = self.df.audio_file.unique().shape[0]
 
+    MAX_TRIES = 20
+
     def __getitem__(self, idx: int) -> torch.Tensor:
-        entry = self.df.iloc[idx]
-        f, dur = entry[['audio_file', 'audio_duration']]
-        if self.random_offset:
-            offset = max(0, random.uniform(0, dur - self.sample_dur))
-        else:  # deterministic center crop (validation)
-            offset = max(0, (dur - self.sample_dur) / 2)
-        x, _ = librosa.load(path=f, sr=self.sr, offset=offset, duration=self.sample_dur, mono=True, res_type='soxr_vhq')
-        x = torch.from_numpy(x)
-        x = nn.functional.pad(x, (0, self.num_samples - x.shape[0]))
-        return x
+        # A manifest may list files that were unreadable when it was built (audio_duration NaN: still uploading,
+        # see ssl_manifest keep_unreadable). They are probed at every read and used once valid; a file that cannot
+        # be read is replaced by another (a random one for training, the next one for validation).
+        for _ in range(self.MAX_TRIES):
+            entry = self.df.iloc[idx]
+            f, dur = entry[['audio_file', 'audio_duration']]
+            try:
+                if not dur == dur:  # NaN: length unknown when the manifest was built
+                    dur = sf.info(f.decode() if isinstance(f, bytes) else f).duration
+                if self.random_offset:
+                    offset = max(0, random.uniform(0, dur - self.sample_dur))
+                else:  # deterministic center crop (validation)
+                    offset = max(0, (dur - self.sample_dur) / 2)
+                x, _ = librosa.load(path=f, sr=self.sr, offset=offset, duration=self.sample_dur, mono=True,
+                                    res_type='soxr_vhq')
+                if x.size:
+                    x = torch.from_numpy(x)
+                    return nn.functional.pad(x, (0, self.num_samples - x.shape[0]))
+            except Exception:  # noqa: BLE001 (empty / partly written / corrupt wav)
+                pass
+            idx = random.randrange(self.size) if self.random_offset else (idx + 1) % self.size
+        raise RuntimeError(f'SSLDataset: {self.MAX_TRIES} unreadable files in a row (last: {f!r})')
 
     def __len__(self) -> int:
         return self.size

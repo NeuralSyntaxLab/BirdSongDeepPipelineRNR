@@ -74,6 +74,16 @@ def load_encoder(ckpt_path, cfg, device, features='encoder', precision=None):
     encoder + projector for features='projector' (CosFace checkpoints with a projector only). The module is cast to
     float16 when encoder_precision(device, precision) says so (default: on mps); it takes float32 input either way
     and its output dtype follows (callers take .float()); info['precision'] records which."""
+    if cfg['task'] == 'ssl_dae':  # ae_pretrain's DAE: embeds waveforms (zero_shot_label.embed_song), fp32 only
+        if features != 'encoder':
+            raise ValueError(f'--features {features}: a DAE run has encoder features only')
+        from dae.encoder import load_dae_encoder
+        return load_dae_encoder(ckpt_path, cfg, device)
+    if cfg['task'] == 'ssl_songmae':  # birdsong_mae's SongMAE: embeds waveforms (zero_shot_label.embed_song), fp32
+        if features != 'encoder':
+            raise ValueError(f'--features {features}: a SongMAE run has encoder features only')
+        from songmae.encoder import load_songmae_encoder
+        return load_songmae_encoder(ckpt_path, cfg, device)
     ckpt = torch.load(ckpt_path, map_location='cpu', weights_only=False)
     sd = ckpt['state_dict']
     kw = dict(input_dim=cfg['input_dim'], hidden_dim=cfg['hidden_dim'], num_layers=cfg['num_layers'])

@@ -99,7 +99,10 @@ def embed_song(x, encoder, spec_fn, db_fn, core, ctx, batch_windows=64, legacy=F
     per-song min-max dB spectrogram for energy_segments). Shared with head_label.py."""
     s_db = db_fn(spec_fn(x)[1:].unsqueeze(0))  # (1, F, T) dB
     s = minmax_normalize(s_db).squeeze(0).T.contiguous()  # (T, F) per song, for the energy segmenter
-    h = encode_windows(encoder, s_db.squeeze(0).T.contiguous(), core, ctx, batch_windows, legacy=legacy)  # (T, D)
+    if getattr(encoder, 'wave_input', False):  # DAE / SongMAE (dae/, songmae/encoder.py): own spectrogram, codes on this grid
+        h = encoder.embed_wave(x, s.shape[0])
+    else:
+        h = encode_windows(encoder, s_db.squeeze(0).T.contiguous(), core, ctx, batch_windows, legacy=legacy)  # (T, D)
     return h, s.cpu().numpy()
 
 

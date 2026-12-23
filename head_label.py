@@ -11,6 +11,8 @@ Two stages, one command:
            metrics.json  held-out accuracy / macro-F1 on the annotated segments, and end-to-end accuracy on the
                          energy-detected segments of the held-out songs (the way labelling sees them)
            per_class.csv held-out precision / recall / F1 per label
+           metrics_plots.png, rates.csv, heldout_predictions.npz  per-label F1 / TPR / FPR / FNR bars and the confusion
+                         matrix of the held-out segments (counts and row-normalised), with the numbers behind them
          Background class (on unless --no-background): the head also learns a label --bg-label (-1) for what is not a
          syllable. Its examples are cut from the frames of the annotated songs that are in no annotated segment and
          have no energy above --bg-min-hz (2000 Hz: quiet or low-frequency only, so an unannotated syllable is not
@@ -343,7 +345,8 @@ def load_run_encoder(run_dir, checkpoint, features, context_s, legacy, device, t
     sr, hop, n_fft = cfg['sr'], cfg['hop_length'], cfg['n_fft']
     frame_s = hop / sr
     core, ctx = window_frames(cfg['sample_dur'], sr, hop, context_s, legacy)
-    emb_dim = int(encoder(torch.zeros(1, 8, cfg['input_dim'], device=device)).shape[-1])
+    emb_dim = (int(encoder.emb_dim) if getattr(encoder, 'wave_input', False)  # DAE / SongMAE (dae/, songmae/)
+               else int(encoder(torch.zeros(1, 8, cfg['input_dim'], device=device)).shape[-1]))
     E = SimpleNamespace(encoder=encoder, cfg=cfg, run_dir=run_dir, ckpt_path=ckpt_path, ckpt_info=ckpt_info, sr=sr,
                         hop=hop, n_fft=n_fft, frame_s=frame_s, core=core, ctx=ctx, legacy=legacy, features=features,
                         context_s=context_s, device=device, emb_dim=emb_dim,
@@ -408,11 +411,35 @@ class _SafeWavs:
             return i, repr(err)
 
 
-def pool(h, ranges):
-    """(n, D) mean embedding of each (f0, f1) frame range of h (T, D)."""
+POOL_DIM = {'mean': lambda D: D, 'stats': lambda D: 5 * D + 1, 'stats_ctx': lambda D: 7 * D + 1}
+CTX_FRAMES = 25  # stats_ctx: the mean of up to this many frames on each side of the segment (50 ms at 2 ms frames)
+
+
+def _stats(x):
+    """[mean, std, mean of each third, log n frames] of x (n, D): the syllable's shape and length, not just its
+    average (most useful for a low-dimensional encoder such as the 16-D DAE)."""
+    n = len(x)
+    cuts = np.linspace(0, n, 4).round().astype(int)
+    thirds = [x[cuts[k]:max(cuts[k + 1], cuts[k] + 1)].mean(0) for k in range(3)]
+    return np.concatenate([x.mean(0), x.std(0), *thirds, [np.log(n)]])
+
+
+def _side(x, D):
+    return x.mean(0) if len(x) else np.zeros(D, np.float32)
+
+
+def pool(h, ranges, how='mean'):
+    """(n, D') embedding of each (f0, f1) frame range of h (T, D): mean (D' = D), stats (D' = 5 D + 1, _stats) or
+    stats_ctx (stats + the mean of the CTX_FRAMES frames before and after the segment, D' = 7 D + 1)."""
+    D = h.shape[1]
     if not len(ranges):
-        return np.zeros((0, h.shape[1]), np.float32)
-    return np.stack([h[f0:f1].mean(0) for f0, f1 in ranges]).astype(np.float32)
+        return np.zeros((0, POOL_DIM[how](D)), np.float32)
+    if how == 'mean':
+        return np.stack([h[f0:f1].mean(0) for f0, f1 in ranges]).astype(np.float32)
+    if how == 'stats':
+        return np.stack([_stats(h[f0:f1]) for f0, f1 in ranges]).astype(np.float32)
+    return np.stack([np.concatenate([_stats(h[f0:f1]), _side(h[max(0, f0 - CTX_FRAMES):f0], D),
+                                     _side(h[f1:f1 + CTX_FRAMES], D)]) for f0, f1 in ranges]).astype(np.float32)
 
 
 def seg_params(a, meta=None):
@@ -470,6 +497,61 @@ def _scores(y_true, y_pred):
     return dict(acc=float(skm.accuracy_score(y_true, y_pred)),
                 macro_f1=float(skm.f1_score(y_true, y_pred, average='macro', zero_division=0)),
                 balanced_acc=float(skm.balanced_accuracy_score(y_true, y_pred)))
+
+
+def class_rates(y_true, y_pred):
+    """Confusion matrix and per-class one-vs-rest rates (tpr = recall, fnr, fpr, precision, f1, support) of the held-out
+    segments. Rows of the matrix are the true labels, columns the predicted ones."""
+    from sklearn import metrics as skm
+    labels = sorted({*map(str, y_true), *map(str, y_pred)}, key=lambda l: (not l.lstrip('-').isdigit(),
+                    int(l) if l.lstrip('-').isdigit() else 0, l))
+    cm = skm.confusion_matrix(np.asarray(y_true).astype(str), np.asarray(y_pred).astype(str), labels=labels)
+    tp = np.diag(cm).astype(float)
+    fn, fp = cm.sum(1) - tp, cm.sum(0) - tp
+    tn = cm.sum() - tp - fn - fp
+    d = lambda n, m: np.divide(n, m, out=np.zeros_like(n, dtype=float), where=m > 0)
+    rates = pd.DataFrame(dict(label=labels, support=cm.sum(1), tpr=d(tp, tp + fn), fnr=d(fn, tp + fn),
+                              fpr=d(fp, fp + tn), precision=d(tp, tp + fp)))
+    rates['f1'] = d(2 * rates.precision * rates.tpr, rates.precision + rates.tpr)
+    return labels, cm, rates
+
+
+def plot_head_metrics(y_true, y_pred, out_png, title=''):
+    """metrics_plots.png: per-class F1 / TPR / FPR / FNR bars and the confusion matrix (counts and row-normalised)."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    labels, cm, r = class_rates(y_true, y_pred)
+    n = len(labels)
+    fig = plt.figure(figsize=(max(18, 0.45 * n + 10), 22))
+    gs = fig.add_gridspec(3, 2, height_ratios=[1, 1, 3])
+    x = np.arange(n)
+    for i, (k, name, col) in enumerate((('f1', 'F1', 'tab:blue'), ('tpr', 'TPR (recall)', 'tab:green'),
+                                        ('fpr', 'FPR', 'tab:red'), ('fnr', 'FNR (miss rate)', 'tab:orange'))):
+        ax = fig.add_subplot(gs[i // 2, i % 2])
+        ax.bar(x, r[k], color=col)
+        ax.set_xticks(x, labels, rotation=90, fontsize=7)
+        ax.set_ylim(0, 1)
+        ax.set_title(f'{name} per label (macro {r[k].mean():.3f})')
+        ax.grid(axis='y', alpha=.3)
+    cmn = cm / np.maximum(cm.sum(1, keepdims=True), 1)
+    for j, (M, name, fmt) in enumerate(((cm, 'confusion matrix (counts)', 'd'), (cmn, 'confusion matrix (row-normalised)', '.2f'))):
+        ax = fig.add_subplot(gs[2, j])
+        im = ax.imshow(M, cmap='viridis', norm=matplotlib.colors.LogNorm(vmin=1, vmax=max(M.max(), 2)) if j == 0 else None)
+        ax.set_xticks(x, labels, rotation=90, fontsize=7), ax.set_yticks(x, labels, fontsize=7)
+        ax.set_xlabel('predicted'), ax.set_ylabel('true'), ax.set_title(name)
+        fig.colorbar(im, ax=ax, fraction=.046)
+        if n <= 40:
+            for a_ in range(n):
+                for b_ in range(n):
+                    if M[a_, b_]:
+                        ax.text(b_, a_, format(M[a_, b_], fmt), ha='center', va='center', fontsize=5, color='w')
+    fig.suptitle(f'{title}  held-out acc {np.mean(np.asarray(y_true).astype(str) == np.asarray(y_pred).astype(str)):.3f}, '
+                 f'{len(y_true)} segments', fontsize=14)
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=130)
+    plt.close(fig)
+    return r
 
 
 def train_head(a) -> Path:
@@ -574,14 +656,14 @@ def train_head(a) -> Path:
             tune_segmenter()
         keep = [(f0, f1, lab) for f0, f1, lab, *_ in gold if not ignored(lab)]
         if keep:
-            X.append(pool(h, [(f0, f1) for f0, f1, _ in keep]))
+            X.append(pool(h, [(f0, f1) for f0, f1, _ in keep], a.pool))
             y += [lab for *_, lab in keep]
             song_of += [i] * len(keep)
             syl_len += [f1 - f0 for f0, f1, _ in keep]
         if bg and syl_len:
             ch = cut_chunks(background_mask(E, s, gold, T, a), syl_len, rng)
             if ch:
-                X.append(pool(h, ch))
+                X.append(pool(h, ch, a.pool))
                 y += [bg_lab] * len(ch)
                 song_of += [i] * len(ch)
         gl = np.full(T, '', dtype=object)
@@ -595,7 +677,7 @@ def train_head(a) -> Path:
             seg_test.append(((segs if seg is not None else None), detect(E, s, sp), gold_ff, T))
         if learned and phase == 'fit':
             segs = []  # the calibration set comes from the songs the learned segmenter cut (val and test)
-        Hd = pool(h, segs) if segs else np.zeros((0, h.shape[1]), np.float32)
+        Hd = pool(h, segs or [], a.pool)
         # detected segments mostly covered by one annotated label: the open-set calibration set
         for (f0, f1), hd in zip(segs, Hd):
             v = [l for l in gl[f0:f1] if l]
@@ -645,7 +727,7 @@ def train_head(a) -> Path:
             raise SystemExit(f'only {len(keep)} label(s) with at least {a.min_count} segments: cannot train a head')
         return keep
 
-    metrics, per_class = {}, None
+    metrics, per_class, held = {}, None, None
     if n_test:
         tr = ~test_mask & np.isin(y, list(kept_classes(~test_mask)))
         head = SegmentHead.fit(X[tr], y[tr], label_type, a.C, a.balanced)
@@ -675,6 +757,7 @@ def train_head(a) -> Path:
             metrics['n_novel_unseen_label_segments'] = int(unseen.sum())
         rep = skm.classification_report(y[te].astype(str), yp.astype(str), output_dict=True, zero_division=0)
         per_class = pd.DataFrame([dict(label=k, **v) for k, v in rep.items() if isinstance(v, dict)])
+        held = (y[te].astype(str), yp.astype(str))
         # end to end on the held-out songs: energy-detected segments, true label = majority of the frames covered
         tp = fp = fn = 0
         e_true, e_pred, n_sil, n_other, n_sil_bg = [], [], 0, 0, 0
@@ -727,7 +810,9 @@ def train_head(a) -> Path:
                 checkpoint=str(E.ckpt_path.resolve()), checkpoint_name=E.ckpt_path.name, **E.ckpt_info,
                 task=E.cfg.get('task'), features=E.features, emb_dim=E.emb_dim, context_s=E.context_s,
                 legacy_window=E.legacy, window=E.win, sr=E.sr, n_fft=E.n_fft, hop_length=E.hop,
-                sample_dur=E.cfg.get('sample_dur'), pooling='mean over segment frames', segmentation=sp,
+                sample_dur=E.cfg.get('sample_dur'), pooling={'mean': 'mean over segment frames',
+                         'stats': 'stats over segment frames: [mean, std, mean of each third, log n frames]',
+                         'stats_ctx': f'stats + mean of the {CTX_FRAMES} frames before and after'}[a.pool], pool=a.pool, segmentation=sp,
                 segmenter=(dict(type='learned', decode=seg.dp, hidden=int(seg.W1.shape[1]), shrink=a.seg_shrink,
                                 frames_per_song=a.seg_frames_per_song, **seg_info) if seg is not None
                            else dict(type='energy')),
@@ -755,13 +840,21 @@ def train_head(a) -> Path:
     json.dump(metrics, open(tmp / 'metrics.json', 'w'), indent=2)
     if per_class is not None:
         per_class.to_csv(tmp / 'per_class.csv', index=False)
+    if held is not None:
+        np.savez_compressed(tmp / 'heldout_predictions.npz', y_true=held[0], y_pred=held[1])
+        try:
+            plot_head_metrics(*held, tmp / 'metrics_plots.png', title=f'{a.bird} head')[
+                ['label', 'support', 'tpr', 'fnr', 'fpr', 'precision', 'f1']].to_csv(tmp / 'rates.csv', index=False)
+        except Exception as e:  # the plots never block saving the head
+            print(f'[WARN] metric plots failed: {e!r}', flush=True)
     install_head(tmp, out)
     print(f'head for {a.bird}: {len(head.classes)} labels from {n_fit} segments of {len(found)} songs -> {out} '
           f'({(time.time() - t0) / 60:.1f} min)', flush=True)
     return out
 
 
-HEAD_FILES = ('head.json', 'head.npz', 'segmenter.npz', 'metrics.json', 'per_class.csv')  # head.json first out, last in
+HEAD_FILES = ('head.json', 'head.npz', 'segmenter.npz', 'metrics.json', 'per_class.csv',
+              'heldout_predictions.npz', 'metrics_plots.png', 'rates.csv')  # head.json first out, last in
 
 
 def install_head(tmp, out):
@@ -896,8 +989,10 @@ def label_songs(a, wavs=None, out=None) -> Path:
     run_dir = ck.parent if (ck.parent / 'config.json').is_file() else Path(a.run_dir or meta['run_dir'])
     E = load_run_encoder(run_dir, ck, meta['features'], meta.get('context_s'), meta.get('legacy_window', False),
                          a.device, a.threads)
-    if E.emb_dim != head.W.shape[1]:
-        raise SystemExit(f'encoder dim {E.emb_dim} != head dim {head.W.shape[1]}')
+    how = meta.get('pool', 'mean')
+    if POOL_DIM[how](E.emb_dim) != head.W.shape[1]:
+        raise SystemExit(f'encoder dim {E.emb_dim} ({how} pooling: {POOL_DIM[how](E.emb_dim)}) != head dim '
+                         f'{head.W.shape[1]}')
     sp = seg_params(a, meta)
     seg = None
     if a.segmenter != 'energy' and (meta.get('segmenter') or {}).get('type') == 'learned':
@@ -941,7 +1036,7 @@ def label_songs(a, wavs=None, out=None) -> Path:
         segs = seg.segments(h) if seg is not None else detect(E, s, sp)
         out_segs = []
         if segs:
-            H = pool(h, segs)
+            H = pool(h, segs, how)
             P = head.predict_proba(H)
             conf, k = P.max(1), P.argmax(1)
             kn, sn = head.nearest(H) if nov else (k, conf)
@@ -1015,6 +1110,10 @@ def build_parser():
     g.add_argument('--max-train-songs', type=int, default=400, help='random sample of annotated songs; 0 = all')
     g.add_argument('--test-frac', type=float, default=0.2, help='held-out songs for the scores')
     g.add_argument('--min-count', type=int, default=10, help='labels with fewer segments are left out')
+    g.add_argument('--pool', choices=('mean', 'stats', 'stats_ctx'), default='mean',
+                   help='segment embedding: mean of its frames; stats = [mean, std, mean of each third, log n frames] '
+                        '(5 D + 1 dims); stats_ctx = stats + the mean of the 25 frames before and after the segment '
+                        '(7 D + 1). Stored in the head; labelling uses the same')
     g.add_argument('--C', type=float, default=1.0, help='inverse L2 regularisation of the logistic regression')
     g.add_argument('--balanced', action='store_true', help='class_weight=balanced')
     g.add_argument('--no-refit', action='store_true', help='keep the head fitted without the held-out songs')

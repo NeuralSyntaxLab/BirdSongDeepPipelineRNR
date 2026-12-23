@@ -14,11 +14,23 @@ The dataset section of a run JSON (see configs/runs/*.json) drives it:
         "min_duration_s": 1.0,
         "val_fraction": 0.05,                          # held-out files for reconstruction loss
         "seed": 0,
+        "holdout_bird": "random",                      # optional: null | "<bird>" | "random" (see below)
+        "holdout_max_files": 1000,                     # cap on the held-out bird's validation files
         "birds": {
             "RO":     {"max_files": 50},
             "LY10RB": {"max_files": 50, "include_glob": "**/chop_data/wav/*.wav"}
         }
     }
+
+Bird hold-out (generalisation to an unseen bird): "holdout_bird" = "<name>" or "random" (drawn from the listed birds with
+random.Random(holdout_seed, default: seed)) removes that bird from training entirely; up to holdout_max_files of its files
+become the validation set (split 'val') and the rest are dropped from the manifest. val_fraction is then ignored (the
+validation loss is the unseen bird's only). The choice is logged and kept in the manifest's `holdout` column.
+
+Files that cannot be read now (e.g. still being uploaded: 0-byte wavs) are dropped, unless "keep_unreadable": true;
+then they stay in the manifest with an empty audio_duration / native_sr and are read when training: the trainers take
+whatever is valid at that time (data/birdsong_datasets.SSLDataset probes them at every read and replaces a file it
+cannot read; songmae/build_cache.py reads them when it builds its cache). min_duration_s only applies to known lengths.
 
 Run standalone:  python ssl_manifest.py -c configs/runs/ssl_mae_tiny_2birds.json -o manifest.csv
 """
@@ -50,7 +62,7 @@ def _info(path: str):
         info = sf.info(path)
         return path, info.frames / info.samplerate, info.samplerate
     except Exception as e:
-        print(f"[WARN] unreadable file skipped: {path} ({e})")
+        print(f"[WARN] unreadable file: {path} ({e})")
         return path, None, None
 
 
@@ -61,6 +73,7 @@ def build_ssl_manifest(dataset_cfg: dict, save_path, log=print) -> pd.DataFrame:
     min_dur = float(dataset_cfg.get("min_duration_s", 0.0))
     val_fraction = float(dataset_cfg.get("val_fraction", 0.0))
     rng = random.Random(dataset_cfg.get("seed", 0))
+    keep_unreadable = bool(dataset_cfg.get("keep_unreadable", False))
 
     rows = []
     for bird, bcfg in dataset_cfg["birds"].items():
@@ -83,17 +96,38 @@ def build_ssl_manifest(dataset_cfg: dict, save_path, log=print) -> pd.DataFrame:
         for path, dur, sr in ex.map(_info, df["audio_file"]):
             if dur is not None:
                 meta[path] = (dur, sr)
+            elif keep_unreadable:  # read at training time, if valid by then
+                meta[path] = (float("nan"), float("nan"))
+    n_bad = df["audio_file"].map(lambda p: p not in meta or meta[p][0] != meta[p][0])
+    if n_bad.any():
+        what = "kept, read when training" if keep_unreadable else "dropped"
+        log(f"[DATA] {int(n_bad.sum())} unreadable files ({what}): "
+            + ", ".join(f"{b} {n}" for b, n in df[n_bad].groupby("bird").size().items()))
     df = df[df["audio_file"].isin(meta)].copy()
     df["audio_duration"] = df["audio_file"].map(lambda p: meta[p][0])
     df["native_sr"] = df["audio_file"].map(lambda p: meta[p][1])
     n_short = int((df["audio_duration"] < min_dur).sum())
-    df = df[df["audio_duration"] >= min_dur]
+    df = df[~(df["audio_duration"] < min_dur)]  # unknown (NaN) lengths stay: see keep_unreadable
     if n_short:
         log(f"[DATA] dropped {n_short} files shorter than {min_dur}s")
 
-    # per-bird held-out split, so the validation loss covers every bird
     df["split"] = "train"
-    if val_fraction > 0:
+    holdout = dataset_cfg.get("holdout_bird")
+    df["holdout"] = False
+    if holdout:
+        birds = sorted(df["bird"].unique())
+        if holdout == "random":
+            holdout = random.Random(dataset_cfg.get("holdout_seed", dataset_cfg.get("seed", 0))).choice(birds)
+        if holdout not in birds:
+            raise ValueError(f"holdout_bird {holdout!r} is not among the birds {birds}")
+        idx = list(df.index[df["bird"] == holdout])
+        cap = int(dataset_cfg.get("holdout_max_files", 1000))
+        keep = set(rng.sample(idx, cap)) if len(idx) > cap else set(idx)
+        df = df[(df["bird"] != holdout) | df.index.isin(keep)].copy()
+        df.loc[df["bird"] == holdout, ["split", "holdout"]] = ["val", True]
+        log(f"[DATA] HOLD-OUT bird: {holdout} ({len(keep)} of {len(idx)} files as validation, none in training)")
+    elif val_fraction > 0:
+        # per-bird held-out split, so the validation loss covers every bird
         for bird, g in df.groupby("bird"):
             n_val = max(1, int(round(len(g) * val_fraction)))
             if len(g) > n_val:

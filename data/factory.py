@@ -32,6 +32,29 @@ def _prepare_split_df(df_split: pd.DataFrame) -> pd.DataFrame:
     return df_split.set_index(['file_id', 'row_id'])
 
 
+def _fix_val_set(df: pd.DataFrame) -> pd.DataFrame:
+    """Validation files the manifest could not read (audio_duration NaN, e.g. still uploading) are probed once, now:
+    the readable ones join with their current length, the rest are left out, so the validation set stays the same
+    for the whole run (the training set takes them whenever they become readable, see SSLDataset)."""
+    unk = df['audio_duration'].isna()
+    if not unk.any():
+        return df
+    import concurrent.futures
+    import soundfile as sf
+
+    def probe(f):
+        try:
+            return sf.info(f).duration
+        except Exception:  # noqa: BLE001
+            return float('nan')
+    with concurrent.futures.ThreadPoolExecutor(16) as ex:
+        df.loc[unk, 'audio_duration'] = list(ex.map(probe, df.loc[unk, 'audio_file']))
+    ok = df['audio_duration'] > 0
+    print(f'[DATA] validation: {int(unk.sum())} files were unreadable in the manifest, {int((unk & ok).sum())} readable '
+          f'now and used, {int((~ok).sum())} left out of the validation set', flush=True)
+    return df[ok].reset_index(drop=True)
+
+
 def get_ssl_val_loader(args: argparse.Namespace):
     """Loader over the manifest's 'val' files (deterministic crops), or None if there are none."""
     path = getattr(args, 'custom_df_path', None)
@@ -41,6 +64,7 @@ def get_ssl_val_loader(args: argparse.Namespace):
     if 'split' not in df.columns or not (df['split'] == 'val').any():
         return None
     df = df[df['split'] == 'val'][['audio_file', 'audio_duration']].drop_duplicates().reset_index(drop=True)
+    df = _fix_val_set(df)
     df['audio_file'] = df['audio_file'].astype(np.bytes_)
     val_set = SSLDataset(df, sample_dur=args.sample_dur, sr=args.sr, random_offset=False)
     return DataLoader(val_set, batch_size=args.val_batch_size or args.train_batch_size, shuffle=False,

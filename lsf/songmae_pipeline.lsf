@@ -1,0 +1,42 @@
+#!/bin/bash
+# birdsong_mae's SongMAE as stage 1 on this repo's 8-bird data, then the RO head evaluation (songmae/run_pipeline.py).
+# The log-mel cache is built on the node's local /scratch and deleted when the job ends (it never touches the lab's
+# quota). Submit from the repo root; arguments for songmae/run_pipeline.py go in SM_ARGS (docs/SONGMAE_GUIDE.md).
+#
+# Smoke test: 6 train + 2 val files per bird, 300 steps, RO head on 60 songs, labels 3 songs:
+#   mkdir -p logs/lsf && SM_ARGS="--run-name songmae_smoke --max-train-files-per-bird 6 --max-val-files-per-bird 2 \
+#     --steps 300 --eval-args '--max-train-songs 60' --label-dates 2026-12-08 --label-max-songs 3" \
+#     bsub -env "all" -J sm_smoke -W 1:00 < lsf/songmae_pipeline.lsf
+# Tiny-data sweep of patch shape / masking (paper Section 4.5): lsf/songmae_sweep.sh
+# Resume a killed run (finished steps are skipped; training resumes from last.pt; the cache is rebuilt):
+#   SM_ARGS="<same arguments> --run-dir logs/ssl_songmae/<run>" bsub ... < lsf/songmae_pipeline.lsf
+#BSUB -J "songmae_pipeline"
+#BSUB -q short-gpu
+# shared GPU: SongMAE-Micro needs a few GB of VRAM (bsub -gpu overrides, e.g. "num=1:gmem=40G" for Large)
+#BSUB -gpu "num=1"
+#BSUB -n 8
+#BSUB -R "rusage[mem=4000MB] span[hosts=1]"
+#BSUB -W 6:00
+#BSUB -o logs/lsf/%J.out
+#BSUB -e logs/lsf/%J.err
+
+set -eo pipefail
+cd "${LS_SUBCWD:?submit this job from the repo root}"
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate /home/labs/yardenc/karby/.conda/envs/birdsong_ssl
+export PYTHONUNBUFFERED=1 MPLBACKEND=Agg PYTHONIOENCODING=utf-8
+export OMP_NUM_THREADS="${LSB_DJOB_NUMPROC:-4}" MKL_NUM_THREADS="${LSB_DJOB_NUMPROC:-4}"
+unset DISPLAY
+
+SCRATCH_BASE=/scratch
+[ -d "$SCRATCH_BASE" ] && [ -w "$SCRATCH_BASE" ] || SCRATCH_BASE="${TMPDIR:-/tmp}"
+WORK="${SCRATCH_BASE}/${USER}/songmae.${LSB_JOBID:-manual}"
+mkdir -p "$WORK"
+trap 'echo "--- removing $WORK"; rm -rf "$WORK"; df -h "$SCRATCH_BASE" | tail -1' EXIT
+
+echo "$(date +%T) host $(hostname), job ${LSB_JOBID}, work dir ${WORK}"
+echo "SM_ARGS: ${SM_ARGS:-none}"
+df -h "$SCRATCH_BASE" | tail -1
+nvidia-smi -L || true
+eval "python -u -m songmae.run_pipeline --cache-dir \"$WORK/cache\" ${SM_ARGS:-}"
+echo "$(date +%T) finished"
